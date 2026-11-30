@@ -264,7 +264,7 @@ fn cs_extract(@builtin(global_invocation_id) id: vec3<u32>) {
 fn shadow_visibility(light: GpuLight, p: vec3<f32>) -> f32 {
     if light.shadow_index == LIGHT_NO_SHADOW || textureDimensions(shadow_atlas).x <= 1u { return 1.0; }
     var layer = light.shadow_index;
-    if light.light_type == LIGHT_POINT {
+    if light_shadow_is_cube(light) {
         layer = light.shadow_index + point_light_face(p - light.position_range.xyz);
     }
     // Directional: the lens sits at distance zero, which is always cascade 0.
