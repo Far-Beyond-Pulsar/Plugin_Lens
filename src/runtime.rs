@@ -20,8 +20,16 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
     p.add(RenderFeatureRegistration {
         origin: p.origin(),
         features: lens_component::render_features,
-        configure: |config| config,
+        configure: configure_renderer,
     });
+
+    // The project's `lens` settings group.
+    p.add(
+        pulsar_settings::project::rendering::SettingsGroupRegistration {
+            origin: p.origin(),
+            group: &helio_pass_lens::LENS,
+        },
+    );
 
     // The lenses' source and element rows and the join that publishes them as
     // the lens pass's `camera_lenses`.
@@ -38,6 +46,14 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
         name: "lens.overscan",
         overscan: lens_component::camera_lens_view_overscan,
     });
+}
+
+/// The lens limits from the project's `lens` settings.
+fn configure_renderer(config: helio::RendererConfig) -> helio::RendererConfig {
+    use engine_backend::subsystems::render::helio_renderer::project_settings;
+    config.with_feature(helio_pass_lens::LensLimits::from_settings(
+        &project_settings::resolved(&helio_pass_lens::LENS),
+    ))
 }
 
 #[cfg(test)]

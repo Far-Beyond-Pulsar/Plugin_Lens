@@ -346,7 +346,7 @@ impl Rig {
     /// Frame time for autofocus easing.
     fn set_delta_time(&self, seconds: f32) {
         self.queue
-            .write_buffer(&self.pass.frame, 0, bytes(&[seconds, 0.0, 0.0, 0.0]));
+            .write_buffer(&self.pass.frame, 0, bytes(&self.pass.limits.frame(seconds)));
     }
 }
 

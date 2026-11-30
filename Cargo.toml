@@ -22,6 +22,10 @@ plugin_editor_api = { workspace = true, optional = true }
 pulsar_plugins = { workspace = true }
 # The plugin's crates.
 lens_component = { workspace = true }
+helio-pass-lens = { workspace = true }
+# The renderer config the lens limits go into, and their registration.
+helio = { workspace = true }
+pulsar_settings = { workspace = true }
 # The engine seams the plugin registers into.
 engine_backend = { path = "../../../crates/core/engine_backend", default-features = false, features = ["render"] }
 pulsar_world_registry = { workspace = true }

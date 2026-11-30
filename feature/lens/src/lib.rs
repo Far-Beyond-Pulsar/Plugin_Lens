@@ -4,6 +4,8 @@
 //! scene-linear radiance. See README.md for the optical model and the
 //! `lens_color` / `lens_resolved` graph contract.
 
+mod settings;
+pub use settings::{LensLimits, LENS};
 pub mod feature;
 /// The lens's rows as SceneDB components for standalone hosts.
 #[cfg(feature = "host-rows")]
@@ -422,6 +424,8 @@ fn entry(binding: u32, resource: wgpu::BindingResource<'_>) -> wgpu::BindGroupEn
 /// All persistent state is derived GPU machinery: the autofocus position and
 /// the resolved lens. No CPU copy of rows or settings.
 pub struct LensPass {
+    /// The host's limits over every lens.
+    limits: LensLimits,
     input_key: &'static str,
     /// The image the input may be a view of (`helio_frame_api::color::alias`).
     input_alias: Option<&'static str>,
@@ -466,6 +470,12 @@ pub struct LensPass {
 pub struct LensUser(pub &'static str);
 
 impl LensPass {
+    /// Hold every camera's lens within `limits`.
+    pub fn with_limits(mut self, limits: LensLimits) -> Self {
+        self.limits = limits;
+        self
+    }
+
     pub fn new(device: &wgpu::Device, width: u32, height: u32) -> Self {
         Self::new_with_user(device, width, height, None)
     }
@@ -665,6 +675,7 @@ impl LensPass {
             view_formats: &[],
         });
         Self {
+            limits: LensLimits::default(),
             input_key: helio_frame_api::color::SCENE_COLOR,
             input_alias: None,
             stages,
@@ -689,11 +700,15 @@ impl LensPass {
                 std::mem::size_of::<ResolvedLens>() as u64,
                 wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
             ),
-            frame: buffer(
-                "Lens frame",
-                16,
-                wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            ),
+            // No time and no limits until the first frame writes them.
+            frame: {
+                use wgpu::util::DeviceExt as _;
+                device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("Lens frame"),
+                    contents: bytemuck::cast_slice(&LensLimits::default().frame(0.0)),
+                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                })
+            },
             // Zero rows: no enabled lens, no elements.
             fallback_camera: buffer(
                 "Lens neutral camera",
@@ -1116,7 +1131,7 @@ impl RenderPass for LensPass {
         builder.read(helio_lens_api::LENS_OVERRIDES);
     }
     fn prepare(&mut self, ctx: &PrepareContext) -> HelioResult<()> {
-        let frame = [ctx.delta_time.max(0.0), 0.0, 0.0, 0.0];
+        let frame = self.limits.frame(ctx.delta_time.max(0.0));
         ctx.queue
             .write_buffer(&self.frame, 0, bytemuck::cast_slice(&frame));
         if let Some(bundled) = &mut self.bundled {

@@ -6,7 +6,7 @@
 use helio_feature_api::{pass_node, Feature, FeatureRegistrar};
 use helio_frame_api::{color, FrameNode, Slot};
 
-use crate::{LensPass, LensUser, LENS_COLOR};
+use crate::{LensLimits, LensPass, LensUser, LENS_COLOR};
 
 /// The camera lens ([`crate`]).
 pub struct LensFeature;
@@ -32,6 +32,13 @@ impl Feature for LensFeature {
                     let input = color::current(build.env);
                     let user = build.env.setting::<LensUser>().map(|user| user.0);
                     let pass = LensPass::new_with_user(build.env.device, iw, ih, user)
+                        .with_limits(
+                            build
+                                .env
+                                .setting::<LensLimits>()
+                                .copied()
+                                .unwrap_or_default(),
+                        )
                         .with_color_input(input)
                         .with_color_alias(color::alias(build.env))
                         .with_bundled_resources();

@@ -118,8 +118,10 @@ struct State {
 
 struct Frame {
     dt: f32,
-    _pad0: f32,
-    _pad1: f32,
+    // The host's limits over every lens: the highest depth of field quality
+    // (0 to 2) and the largest circle of confusion (pixels).
+    max_quality: f32,
+    max_coc_px: f32,
     _pad2: f32,
 }
 
@@ -567,6 +569,8 @@ fn resolve_lens(row: LensRow, found: bool, autofocus: bool, size: vec2<u32>) {
             row.sensor_height_mm > 0.0,
         );
         out.max_coc_px = select(DEFAULT_MAX_COC_PX, clamp(row.max_coc_px, 1.0, 128.0), row.max_coc_px > 0.0);
+        out.quality = min(out.quality, u32(frame.max_quality));
+        out.max_coc_px = min(out.max_coc_px, frame.max_coc_px);
         out.field_curvature = bounded(row.field_curvature, -64.0, 64.0, 0.0);
         out.tilt_angle = bounded(row.tilt_angle, -1.4, 1.4, 0.0);
         out.tilt_axis = bounded(row.tilt_axis, -100.0, 100.0, 0.0);

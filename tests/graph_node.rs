@@ -78,6 +78,21 @@ fn default_asset(registry: &helio_graph_asset::NodeRegistry) -> GraphAsset {
     helio_presets::graphs::deferred_graph_asset(registry)
 }
 
+/// Every node instance of the asset, in its sections too, in graph order.
+fn instances(asset: &GraphAsset) -> impl Iterator<Item = &NodeInstance> {
+    asset
+        .nodes
+        .iter()
+        .chain(asset.sections.iter().flat_map(|s| s.nodes.iter()))
+}
+
+fn instances_mut(asset: &mut GraphAsset) -> impl Iterator<Item = &mut NodeInstance> {
+    asset
+        .nodes
+        .iter_mut()
+        .chain(asset.sections.iter_mut().flat_map(|s| s.nodes.iter_mut()))
+}
+
 /// Compiles `asset` and counts, per node of [`NODES`], the passes of its type
 /// in the graph (`None`: no GPU).
 fn pass_counts(asset: &GraphAsset) -> Option<Vec<usize>> {
@@ -107,8 +122,10 @@ fn pass_counts(asset: &GraphAsset) -> Option<Vec<usize>> {
     });
     let graph = helio_graph_asset::compile(asset, &registry(), &mut env)
         .unwrap_or_else(|errors| panic!("the graph builds: {errors:?}"));
-    let types: Vec<String> = (0..graph.pass_count())
-        .filter_map(|index| graph.pass_declaration(index))
+    let types: Vec<String> = graph
+        .build_order_declarations()
+        .into_iter()
+        .map(|(pass, _)| pass)
         .map(|pass| pass.type_name.to_string())
         .collect();
     Some(
@@ -136,9 +153,7 @@ fn the_plugin_registers_its_nodes_in_the_default_graph_order() {
             "{kind}: pins come from what the pass declares"
         );
         assert!(node.params.iter().any(|p| p.key == "enabled"), "{kind}");
-        let at = asset
-            .nodes
-            .iter()
+        let at = instances(&asset)
             .position(|n| n.kind == *kind)
             .unwrap_or_else(|| panic!("the default graph holds {kind}"));
         assert!(
@@ -165,10 +180,8 @@ fn the_graph_builds_the_passes_and_enabled_off_bypasses_them() {
     assert_eq!(built, vec![1, 1], "each node builds its pass");
 
     // The Enabled parameter bypasses every one of the plugin's nodes.
-    for node in asset
-        .nodes
-        .iter_mut()
-        .filter(|n| NODES.iter().any(|(kind, _, _)| n.kind == *kind))
+    for node in
+        instances_mut(&mut asset).filter(|n| NODES.iter().any(|(kind, _, _)| n.kind == *kind))
     {
         node.params.insert("enabled".into(), false.into());
     }
@@ -211,9 +224,11 @@ fn a_disabled_plugin_has_no_nodes_and_a_graph_naming_them_says_so() {
     pulsar_plugins::deactivate();
     let with_plugin = registry();
     let mut asset = default_asset(&with_plugin);
-    asset
-        .nodes
-        .retain(|n| !NODES.iter().any(|(kind, _, _)| n.kind == *kind));
+    let ours = |n: &NodeInstance| NODES.iter().any(|(kind, _, _)| n.kind == *kind);
+    asset.nodes.retain(|n| !ours(n));
+    for section in &mut asset.sections {
+        section.nodes.retain(|n| !ours(n));
+    }
     for (i, (kind, _, _)) in NODES.iter().enumerate() {
         asset.nodes.push(NodeInstance {
             id: format!("plugin_node_{i}"),
