@@ -89,7 +89,17 @@ pub struct OpticsInputs<'a> {
 type BindingKey = [Option<wgpu::TextureView>; 6];
 
 /// All persistent state is derived GPU machinery; no CPU copy of settings or lights.
+/// Frames without an enabled lens after which the flare pass has faded and
+/// stops recording.
+const QUIET_FRAMES: u32 = 8;
+
 pub struct LensFlarePass {
+    /// Whether any `camera_lenses` row enables a lens (read back when the rows
+    /// change; live until known), and the frames since none did: with no
+    /// lens the passes below dispatch zero groups, each a compute pass of its
+    /// own, so after the flare has faded the pass records nothing.
+    liveness: helio_core::SceneBufferLiveness,
+    quiet_frames: u32,
     input_key: &'static str,
     /// The image the input may be a view of (`helio_frame_api::color::alias`).
     input_alias: Option<&'static str>,
@@ -367,6 +377,10 @@ impl LensFlarePass {
         let (w, h) = reduced_size(width, height);
         let history = history_texture(device, w, h);
         Self {
+            liveness: helio_core::SceneBufferLiveness::with_row_predicate(|row| {
+                row.get(4..8).is_some_and(|word| word != [0, 0, 0, 0])
+            }),
+            quiet_frames: 0,
             input_key: helio_frame_api::color::SCENE_COLOR,
             input_alias: None,
             control: pipeline("cs_control", &[Some(&control_layout)]),
@@ -867,7 +881,7 @@ fn procedural_dirt(device: &wgpu::Device) -> (wgpu::Texture, wgpu::Buffer) {
 
 impl RenderPass for LensFlarePass {
     fn scene_buffers(&self) -> &'static [&'static str] {
-        &[helio_light_api::LIGHT_LIST]
+        &[helio_light_api::LIGHT_LIST, "camera_lenses"]
     }
 
     fn name(&self) -> &'static str {
@@ -895,6 +909,10 @@ impl RenderPass for LensFlarePass {
     fn prepare(&mut self, ctx: &helio_core::PrepareContext) -> HelioResult<()> {
         // History starts black and stays valid, so the lens fades in rather
         // than popping on the first frame or after being enabled.
+        let rows = ctx.scene_buffers.get(helio_core::BufferKey::of("camera_lenses"));
+        self.liveness.update(ctx.device, ctx.queue, rows);
+        let live = rows.is_some_and(|handle| self.liveness.maybe_live(handle));
+        self.quiet_frames = if live { 0 } else { self.quiet_frames.saturating_add(1) };
         let params = [ctx.delta_time.max(0.0), 1.0, 0.0, 0.0];
         ctx.queue
             .write_buffer(&self.temporal_params, 0, bytemuck::cast_slice(&params));
@@ -908,6 +926,9 @@ impl RenderPass for LensFlarePass {
         frame.route_named_texture(OUTPUT_KEY, &self.output.view, self.name());
     }
     fn execute(&mut self, ctx: &mut PassContext) -> HelioResult<()> {
+        if self.quiet_frames > QUIET_FRAMES {
+            return Ok(());
+        }
         let input = ctx
             .registry
             .get(ResourceKey::new(self.input_key))

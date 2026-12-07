@@ -305,6 +305,7 @@ impl Rig {
             &mut CommandRecorder::from_encoder(&mut encoder),
             Some(&color),
             LensInputs {
+                idle: false,
                 camera: Some(&self.camera),
                 depth: Some(&depth),
                 lenses: lenses.as_ref(),
@@ -591,6 +592,7 @@ fn depth_rendered_below_image_resolution_keeps_foreground_focus() {
         &mut CommandRecorder::from_encoder(&mut encoder),
         Some(&color),
         LensInputs {
+            idle: false,
             camera: Some(&rig.camera),
             depth: Some(&depth),
             lenses: Some(&lenses),

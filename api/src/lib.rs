@@ -10,7 +10,7 @@
 //!   [`GpuLensOverrides`] under [`LENS_OVERRIDES`]; the lens pass applies it
 //!   to the camera's lens. Without a publisher the lens uses its own values.
 //!
-//! How others do it: Unreal blends depth of field, vignette and chromatic
+//! How others do it: another engine blends depth of field, vignette and chromatic
 //! aberration in post-process volumes and keeps the physical camera settings
 //! on the camera component; this keeps that split, with the lens owning both
 //! halves of its data.
