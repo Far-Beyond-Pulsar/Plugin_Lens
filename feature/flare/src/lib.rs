@@ -440,7 +440,11 @@ impl LensFlarePass {
                 2 * std::mem::size_of::<helio_core::GpuCameraUniforms>() as u64,
                 wgpu::BufferUsages::STORAGE,
             ),
-            fallback_lights: buffer("Lens no lights", 128, wgpu::BufferUsages::STORAGE),
+            fallback_lights: buffer(
+                "Lens no lights",
+                helio_light_api::GPU_LIGHT_BYTES as u64,
+                wgpu::BufferUsages::STORAGE,
+            ),
             fallback_matrices: buffer("Lens no shadow matrices", 96, wgpu::BufferUsages::STORAGE),
             fallback_lens: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("Lens neutral optics"),
