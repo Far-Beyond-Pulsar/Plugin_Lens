@@ -880,6 +880,17 @@ fn procedural_dirt(device: &wgpu::Device) -> (wgpu::Texture, wgpu::Buffer) {
 }
 
 impl RenderPass for LensFlarePass {
+    fn declare_frame_demands(
+        &mut self,
+        _ctx: &helio_core::PrepareContext,
+        demands: &mut helio_core::FrameDemands,
+    ) {
+        // A live lens occludes its flare through the maps.
+        if self.quiet_frames <= QUIET_FRAMES {
+            demands.demand(helio_light_api::SUN_SHADOW_MAPS);
+        }
+    }
+
     fn scene_buffers(&self) -> &'static [&'static str] {
         &[helio_light_api::LIGHT_LIST, "camera_lenses"]
     }
