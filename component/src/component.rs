@@ -33,13 +33,19 @@
 //! and writes the same factor into the lens's `camera_lens_sources` row
 //! (`LensRow::overscan`), so the pass crops the wider image back. The
 //! factor depends on the image aspect, which the host supplies per frame.
+//!
+//! Like a physical camera, the lens also sets its view's field of view: the
+//! sensor width spans the image at the focal length.
+//! [`camera_lens_view_fov`] gives the host that vertical field of view for its
+//! frame camera, unless the lens opts out (`drive_field_of_view`).
 use std::collections::HashMap;
 use std::sync::Mutex;
 
 use engine_class_derive::{engine_class, world_component};
 use helio_pass_lens::{
     BundledLens, FOCUS_AUTO_POINT, FOCUS_MANUAL, LensElementRow, LensRegion, LensRow,
-    MAX_LENS_ELEMENTS, ProjectionModel, bundled_rays, element_kind, ray_map::applied_overscan,
+    MAX_LENS_ELEMENTS, ProjectionModel, bundled_rays, element_kind,
+    ray_map::{applied_overscan, field_of_view_y},
     user,
 };
 use pulsar_reflection::{ReflectError, ReflectResult, Reflectable, pulsar_type};
@@ -2304,6 +2310,12 @@ pub struct CameraLensComponent {
     /// independent of any editor camera type.
     #[property(category = "Camera")]
     pub view_id: u32,
+    /// The view renders the field of view of the focal length on the sensor
+    /// (the sensor width across the image), like a physical camera. Off: the
+    /// view keeps its own field of view (the viewport's setting, the game
+    /// camera's), and the lens only shapes the image within it.
+    #[property(category = "Camera")]
+    pub drive_field_of_view: bool,
     /// A named setup, or Custom to use the fields below.
     #[property(category = "Camera")]
     pub preset: LensPreset,
@@ -2368,6 +2380,7 @@ impl Default for CameraLensComponent {
         Self {
             enabled: true,
             view_id: 0,
+            drive_field_of_view: true,
             preset: LensPreset::Custom,
             focal_length_mm: 50.0,
             f_number: 2.8,
@@ -2527,15 +2540,26 @@ pulsar_reflection::inventory::submit! {
 
 /// Where each lens's element block lives in `lens_elements`: blocks of
 /// [`LENS_ELEMENT_SLOTS`] rows from a free list, per GPU store. It also holds
-/// what the lens's overscan was derived for, see [`camera_lens_view_overscan`].
+/// what the lens's view optics were derived for, see
+/// [`camera_lens_view_overscan`] and [`camera_lens_view_fov`].
 #[derive(Default)]
 struct ElementBlocks {
     next: u32,
     free: Vec<u32>,
     by_lens_row: HashMap<u32, u32>,
-    /// By lens row: the image aspect the row's overscan was last derived for,
-    /// and that overscan.
-    overscan: HashMap<u32, (f32, f32)>,
+    /// By lens row: what its row was last derived with.
+    optics: HashMap<u32, ViewOptics>,
+}
+
+/// What a lens asks of its view's camera, for one image aspect.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct ViewOptics {
+    /// Image width over height these were derived for.
+    aspect: f32,
+    /// [`applied_overscan`]: what the camera widens by and the pass crops.
+    overscan: f32,
+    /// [`field_of_view_y`]: the vertical field of view, radians.
+    fov_y: f32,
 }
 
 impl ElementBlocks {
@@ -2553,7 +2577,7 @@ impl ElementBlocks {
     }
 
     fn release(&mut self, lens_row: u32) -> Option<u32> {
-        self.overscan.remove(&lens_row);
+        self.optics.remove(&lens_row);
         let block = self.by_lens_row.remove(&lens_row)?;
         self.free.push(block);
         Some(block)
@@ -2579,18 +2603,17 @@ fn camera_lens_dispatch(mirror: &GpuMirrorHandle, row: u32, data: *const (), is_
     let authored = unsafe { &*(data as *const CameraLensComponent) };
     let (block, aspect) = with_blocks(mirror, |blocks| {
         let aspect = blocks
-            .overscan
+            .optics
             .get(&row)
-            .map_or(DEFAULT_ASPECT, |(aspect, _)| *aspect);
+            .map_or(DEFAULT_ASPECT, |optics| optics.aspect);
         (blocks.block_of(row), aspect)
     });
     let first = block * LENS_ELEMENT_SLOTS as u32;
     let (mut lens, elements) = authored.to_rows(first);
+    let optics = view_optics_of(&lens, &elements, aspect);
     // The camera widens its view by this much; the row tells the pass.
-    lens.overscan = overscan_of(&lens, &elements, aspect);
-    with_blocks(mirror, |blocks| {
-        blocks.overscan.insert(row, (aspect, lens.overscan))
-    });
+    lens.overscan = optics.overscan;
+    with_blocks(mirror, |blocks| blocks.optics.insert(row, optics));
     pulsar_scenedb::gpu::write_derived_row(
         mirror,
         row,
@@ -2611,12 +2634,22 @@ fn camera_lens_dispatch(mirror: &GpuMirrorHandle, row: u32, data: *const (), is_
 /// ([`camera_lens_view_overscan`]).
 const DEFAULT_ASPECT: f32 = 16.0 / 9.0;
 
-/// The overscan a camera applies for the lens `row` with its `elements` on an
-/// image of the given width over height. The bundled prescriptions' ray maps
-/// are traced on first use (a lens with a `Prescription` element waits for
-/// that once, in the background of the first frames if the renderer started
-/// them, else here).
-fn overscan_of(row: &LensRow, elements: &[LensElementRow], aspect: f32) -> f32 {
+/// `aspect` when it is a usable width over height, else [`DEFAULT_ASPECT`].
+fn usable_aspect(aspect: f32) -> f32 {
+    if aspect.is_finite() && aspect > 0.0 {
+        aspect
+    } else {
+        DEFAULT_ASPECT
+    }
+}
+
+/// What the lens `row` with its `elements` asks of the camera on an image of
+/// the given width over height: its overscan and field of view. The bundled
+/// prescriptions' ray maps are traced on first use (a lens with a
+/// `Prescription` element waits for that once, in the background of the first
+/// frames if the renderer started them, else here); a full-frame prescription's
+/// effective focal length sets the field of view.
+fn view_optics_of(row: &LensRow, elements: &[LensElementRow], aspect: f32) -> ViewOptics {
     let count = (row.element_count as usize).min(elements.len());
     let elements = &elements[..count];
     let rays = if elements
@@ -2627,7 +2660,52 @@ fn overscan_of(row: &LensRow, elements: &[LensElementRow], aspect: f32) -> f32 {
     } else {
         &[]
     };
-    applied_overscan(row, elements, aspect, rays)
+    ViewOptics {
+        aspect,
+        overscan: applied_overscan(row, elements, aspect, rays),
+        fov_y: field_of_view_y(row, elements, aspect, rays),
+    }
+}
+
+/// The lens of render view `view_id`, as the pass reads it: the lowest
+/// enabled row of the view, with that row.
+fn view_lens(world: &pulsar_scenedb::World, view_id: u32) -> Option<(u32, &CameraLensComponent)> {
+    pulsar_scene_model::attachments::enabled_components::<CameraLensComponent>(world)
+        .filter(|(_, _, lens)| lens.enabled && lens.view_id == view_id)
+        .min_by_key(|(instance, _, _)| instance.index())
+        .map(|(instance, _, lens)| (instance.index(), lens))
+}
+
+/// The view optics of `lens` at `row` for `aspect`, as its GPU row was last
+/// derived: the row is re-derived first when it was derived for another
+/// aspect.
+fn mirrored_view_optics(
+    mirror: &GpuMirrorHandle,
+    row: u32,
+    lens: &CameraLensComponent,
+    aspect: f32,
+) -> Option<ViewOptics> {
+    let cached = |blocks: &mut ElementBlocks| blocks.optics.get(&row).copied();
+    if let Some(optics) = with_blocks(mirror, cached) {
+        if optics.aspect == aspect {
+            return Some(optics);
+        }
+    }
+    with_blocks(mirror, |blocks| {
+        let optics = blocks.optics.get(&row).copied().unwrap_or(ViewOptics {
+            aspect,
+            overscan: 1.0,
+            fov_y: 0.0,
+        });
+        blocks.optics.insert(row, ViewOptics { aspect, ..optics });
+    });
+    camera_lens_dispatch(
+        mirror,
+        row,
+        lens as *const CameraLensComponent as *const (),
+        false,
+    );
+    with_blocks(mirror, cached)
 }
 
 /// The overscan the camera of render view `view_id` applies, for an image of
@@ -2649,40 +2727,46 @@ pub fn camera_lens_view_overscan(world: &pulsar_scenedb::World, view_id: u32, as
     let Some(mirror) = world.gpu_mirror() else {
         return 1.0;
     };
-    // The pass reads the lowest enabled row of the view.
-    let Some((instance, _, lens)) =
-        pulsar_scene_model::attachments::enabled_components::<CameraLensComponent>(world)
-            .filter(|(_, _, lens)| lens.enabled && lens.view_id == view_id)
-            .min_by_key(|(instance, _, _)| instance.index())
-    else {
+    let Some((row, lens)) = view_lens(world, view_id) else {
         return 1.0;
     };
-    let aspect = if aspect.is_finite() && aspect > 0.0 {
-        aspect
-    } else {
-        DEFAULT_ASPECT
-    };
-    let row = instance.index();
-    let cached = |blocks: &mut ElementBlocks| blocks.overscan.get(&row).copied();
-    if let Some((cached_aspect, overscan)) = with_blocks(mirror, cached) {
-        if cached_aspect == aspect {
-            return overscan;
-        }
+    mirrored_view_optics(mirror, row, lens, usable_aspect(aspect))
+        .map_or(1.0, |optics| optics.overscan)
+}
+
+/// The vertical field of view, in radians, that the camera of render view
+/// `view_id` renders for an image of the given width over height, as a
+/// physical camera would: the view's lens's sensor width spans the image width
+/// at its focal length (a full-frame `Prescription` element's effective focal
+/// length when it has one), so the vertical extent follows from the aspect
+/// (`helio_pass_lens::ray_map::field_of_view_y`). That is the field of view
+/// the lens's ray map, focus field and flare are computed for.
+///
+/// `None` for a view without an enabled lens, or whose lens opts out
+/// (`drive_field_of_view` off): the camera keeps its own field of view.
+///
+/// The host builds its frame projection with it before widening it by
+/// [`camera_lens_view_overscan`], and calls both once per frame for the same
+/// aspect (on a world with a GPU mirror the value is the one the lens's row
+/// was last derived with, re-derived when the aspect changes).
+pub fn camera_lens_view_fov(
+    world: &pulsar_scenedb::World,
+    view_id: u32,
+    aspect: f32,
+) -> Option<f32> {
+    let (row, lens) = view_lens(world, view_id)?;
+    if !lens.drive_field_of_view {
+        return None;
     }
-    with_blocks(mirror, |blocks| {
-        let overscan = blocks
-            .overscan
-            .get(&row)
-            .map_or(1.0, |(_, overscan)| *overscan);
-        blocks.overscan.insert(row, (aspect, overscan));
-    });
-    camera_lens_dispatch(
-        mirror,
-        row,
-        lens as *const CameraLensComponent as *const (),
-        false,
-    );
-    with_blocks(mirror, cached).map_or(1.0, |(_, overscan)| overscan)
+    let aspect = usable_aspect(aspect);
+    let optics = match world.gpu_mirror() {
+        Some(mirror) => mirrored_view_optics(mirror, row, lens, aspect)?,
+        None => {
+            let (row, elements) = lens.to_rows(0);
+            view_optics_of(&row, &elements, aspect)
+        }
+    };
+    (optics.fov_y.is_finite() && optics.fov_y > 0.0).then_some(optics.fov_y)
 }
 
 fn camera_lens_clear(mirror: &GpuMirrorHandle, row: u32) {
@@ -3040,9 +3124,22 @@ mod tests {
             "aperture_blades",
             "elements",
             "preset",
+            "drive_field_of_view",
         ] {
             assert!(names.contains(&field), "{field} is reflected");
         }
+    }
+
+    #[test]
+    fn a_lens_saved_before_the_field_of_view_switch_drives_it() {
+        let saved: CameraLensComponent =
+            serde_json::from_value(serde_json::json!({ "focal_length_mm": 35.0 })).unwrap();
+        assert!(saved.drive_field_of_view);
+        let mut kept = CameraLensComponent::default();
+        kept.drive_field_of_view = false;
+        let back: CameraLensComponent =
+            serde_json::from_value(serde_json::to_value(&kept).unwrap()).unwrap();
+        assert!(!back.drive_field_of_view);
     }
 
     #[test]
@@ -3782,7 +3879,7 @@ mod tests {
             let mut lens = CameraLensComponent::default();
             lens.preset = preset;
             let (row, elements) = lens.to_rows(0);
-            overscan_of(&row, &elements, aspect)
+            view_optics_of(&row, &elements, aspect).overscan
         };
         assert_eq!(overscan(LensPreset::Standard50mmF2_8, 16.0 / 9.0), 1.0);
         assert_eq!(overscan(LensPreset::ProMistQuarter, 16.0 / 9.0), 1.0);
@@ -3806,7 +3903,29 @@ mod tests {
         lens.preset = LensPreset::Fisheye8mm;
         lens.enabled = false;
         let (row, elements) = lens.to_rows(0);
-        assert_eq!(overscan_of(&row, &elements, 1.5), 1.0);
+        assert_eq!(view_optics_of(&row, &elements, 1.5).overscan, 1.0);
+    }
+
+    #[test]
+    fn a_lens_sets_the_field_of_view_of_its_focal_length_or_its_traced_bake() {
+        let fov_y = |preset: LensPreset, aspect: f32| {
+            let mut lens = CameraLensComponent::default();
+            lens.preset = preset;
+            let (row, elements) = lens.to_rows(0);
+            view_optics_of(&row, &elements, aspect).fov_y
+        };
+        // 85 mm on 36 mm across a 3:2 image.
+        let portrait = fov_y(LensPreset::Portrait85mmF1_4, 1.5);
+        assert!((portrait - 2.0 * (18.0f32 / (85.0 * 1.5)).atan()).abs() < 1.0e-6);
+        // The traced double Gauss is a full-frame prescription: its effective
+        // focal length sets the field of view.
+        let efl = bundled_rays()[BundledLens::DoubleGauss50F2 as usize].efl_mm();
+        let traced = fov_y(LensPreset::DoubleGauss50mmF2Traced, 16.0 / 9.0);
+        assert!(
+            (traced - 2.0 * (18.0 / (efl * 16.0 / 9.0)).atan()).abs() < 1.0e-6,
+            "{} degrees for {efl} mm",
+            traced.to_degrees()
+        );
     }
 
     #[test]

@@ -277,6 +277,43 @@ pub struct PrismSelection {
     pub copies: u32,
 }
 
+/// What sets the scale of the image a lens maps: its focal length and sensor
+/// width as the ray map works with them.
+struct ImageOptics<'a> {
+    focal_mm: f32,
+    sensor_width_mm: f32,
+    /// The lens's own stack (`element_count` of `elements`).
+    elements: &'a [LensElementRow],
+    /// The baked lens of a full-frame `PRESCRIPTION` element, if any.
+    full_frame: Option<&'a PrescriptionRays>,
+}
+
+impl<'a> ImageOptics<'a> {
+    fn of(lens: &LensRow, elements: &'a [LensElementRow], rays: &'a [PrescriptionRays]) -> Self {
+        let count = (lens.element_count as usize)
+            .min(MAX_LENS_ELEMENTS as usize)
+            .min(elements.len());
+        let elements = &elements[..count];
+        let mut focal_mm = bounded(lens.focal_length_mm, 8.0, 600.0, 50.0);
+        // A prescription over the whole frame is the view's lens: its
+        // effective focal length.
+        let full_frame = elements.iter().find_map(|e| {
+            (e.kind == element_kind::PRESCRIPTION && e.region_kind == region_kind::FULL_FRAME)
+                .then(|| rays.get(prescription_layer(e)))
+                .flatten()
+        });
+        if let Some(lens_rays) = full_frame {
+            focal_mm = bounded(lens_rays.efl_mm(), 8.0, 600.0, focal_mm);
+        }
+        Self {
+            focal_mm,
+            sensor_width_mm: bounded(lens.sensor_width_mm, 4.0, 70.0, 36.0),
+            elements,
+            full_frame,
+        }
+    }
+}
+
 impl RayMap {
     /// The map of `lens` and its `elements` (the lens's own stack, in order,
     /// not the whole buffer) for an image of the given width over height.
@@ -318,30 +355,21 @@ impl RayMap {
         aspect: f32,
         rays: &[PrescriptionRays],
     ) -> Self {
-        let mut focal = bounded(lens.focal_length_mm, 8.0, 600.0, 50.0);
-        let sensor_width = bounded(lens.sensor_width_mm, 4.0, 70.0, 36.0);
+        let optics = ImageOptics::of(lens, elements, rays);
+        let (focal, sensor_width, elements) =
+            (optics.focal_mm, optics.sensor_width_mm, optics.elements);
         let sensor_height = if lens.sensor_height_mm > 0.0 {
             bounded(lens.sensor_height_mm, 3.0, 50.0, sensor_width * 2.0 / 3.0)
         } else {
             sensor_width * 2.0 / 3.0
         };
-        let count = (lens.element_count as usize)
-            .min(MAX_LENS_ELEMENTS as usize)
-            .min(elements.len());
-        let elements = &elements[..count];
         let mut f_number = bounded(lens.f_number, 0.7, 32.0, 2.8);
-        let rays = rays.to_vec();
-        // A prescription over the whole frame is the view's lens: its
-        // effective focal length, and no wider an aperture than it was baked at.
-        let full_frame = elements.iter().find_map(|e| {
-            (e.kind == element_kind::PRESCRIPTION && e.region_kind == region_kind::FULL_FRAME)
-                .then(|| rays.get(prescription_layer(e)))
-                .flatten()
-        });
-        if let Some(lens_rays) = full_frame {
-            focal = bounded(lens_rays.efl_mm(), 8.0, 600.0, focal);
+        // A full-frame prescription allows no wider an aperture than it was
+        // baked at.
+        if let Some(lens_rays) = optics.full_frame {
             f_number = f_number.clamp(lens_rays.min_f_number().max(0.7), 32.0);
         }
+        let rays = rays.to_vec();
         let focal_m = focal * 1.0e-3;
         let focus = bounded(lens.focus_distance_m, 0.0, 1.0e6, 1.0e6).max(focal_m * 1.001);
         Self {
@@ -757,6 +785,24 @@ pub fn required_overscan_with_bank(
     bank: &PrescriptionBank,
 ) -> f32 {
     required_overscan_with_rays(lens, elements, aspect, bank.rays())
+}
+
+/// The vertical field of view, in radians, of the rectilinear image this lens's
+/// ray map reads, on an image of `aspect` (width over height): the sensor width
+/// spans the image width at the lens's focal length (a full-frame
+/// `PRESCRIPTION` element's effective focal length, from `rays`, when there is
+/// one), so the vertical extent follows from the aspect,
+/// `2 atan(sensor_width / (2 focal aspect))`. A camera that renders this field of
+/// view is the one the lens's optics are computed for. Focal length and sensor
+/// width are clamped as the map clamps them.
+pub fn field_of_view_y(
+    lens: &LensRow,
+    elements: &[LensElementRow],
+    aspect: f32,
+    rays: &[PrescriptionRays],
+) -> f32 {
+    let optics = ImageOptics::of(lens, elements, rays);
+    (0.5 * optics.sensor_width_mm / aspect / optics.focal_mm).atan() * 2.0
 }
 
 /// The overscan a camera applies for this lens: the factor the field of view's

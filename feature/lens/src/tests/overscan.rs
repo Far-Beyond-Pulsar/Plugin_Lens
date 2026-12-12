@@ -302,3 +302,76 @@ fn element_regions_are_in_the_frame_not_in_the_wider_image() {
         "the centre is still inside"
     );
 }
+
+#[test]
+fn the_field_of_view_is_the_sensor_width_across_the_image_at_the_focal_length() {
+    use crate::ray_map::field_of_view_y;
+    // A 50 mm lens on a 36 x 24 mm sensor: 2 atan(18 / 50) = 39.5978 degrees
+    // across the image, whatever its aspect.
+    let mut lens = lens();
+    lens.focal_length_mm = 50.0;
+    lens.sensor_width_mm = 36.0;
+    lens.sensor_height_mm = 24.0;
+    for aspect in [1.0, 1.5, 16.0 / 9.0, 2.39] {
+        let fov_y = field_of_view_y(&lens, &[], aspect, &[]);
+        let fov_x = 2.0 * ((fov_y * 0.5).tan() * aspect).atan();
+        assert!(
+            (fov_x.to_degrees() - 39.5978).abs() < 1.0e-3,
+            "{aspect}: {}",
+            fov_x.to_degrees()
+        );
+        // The field of view the ray map is built for: the frame's half height
+        // at the map's tangent scale.
+        let map = RayMap::new(&lens, &[], aspect);
+        assert!(((fov_y * 0.5).tan() - 0.5 * map.scale()).abs() < 1.0e-6);
+    }
+    // At the sensor's own 3:2 the vertical is the 24 mm height's:
+    // 2 atan(12 / 50) = 26.9915 degrees; on 16:9 it is 2 atan(18 / 50 * 9 / 16).
+    let at = |lens: &LensRow, aspect: f32| field_of_view_y(lens, &[], aspect, &[]).to_degrees();
+    assert!(
+        (at(&lens, 1.5) - 26.9915).abs() < 1.0e-3,
+        "{}",
+        at(&lens, 1.5)
+    );
+    assert!(
+        (at(&lens, 16.0 / 9.0) - 22.8952).abs() < 1.0e-3,
+        "{}",
+        at(&lens, 16.0 / 9.0)
+    );
+    // A longer lens sees less.
+    lens.focal_length_mm = 85.0;
+    assert!(at(&lens, 1.5) < 26.0);
+}
+
+#[test]
+fn a_full_frame_prescription_sets_the_field_of_view_by_its_effective_focal_length() {
+    use crate::ray_map::field_of_view_y;
+    let mut lens = lens();
+    lens.focal_length_mm = 85.0;
+    lens.element_count = 1;
+    let rays = bundled_rays();
+    let layer = BundledLens::DoubleGauss50F2 as usize;
+    let efl = rays[layer].efl_mm();
+    let full = [LensElementRow::prescription(
+        layer as u32,
+        LensRegion::FullFrame,
+    )];
+    let fov_y = field_of_view_y(&lens, &full, 1.5, rays);
+    assert!(
+        (fov_y - 2.0 * (18.0 / (efl * 1.5)).atan()).abs() < 1.0e-6,
+        "{} degrees for a {efl} mm bake",
+        fov_y.to_degrees()
+    );
+    // Over part of the frame it leaves the row's focal length, and without the
+    // bake the element is inert.
+    let half = [LensElementRow::prescription(
+        layer as u32,
+        LensRegion::HalfPlane {
+            angle: 0.0,
+            offset: 0.0,
+        },
+    )];
+    let row_fov_y = 2.0 * (18.0f32 / (85.0 * 1.5)).atan();
+    assert!((field_of_view_y(&lens, &half, 1.5, rays) - row_fov_y).abs() < 1.0e-6);
+    assert!((field_of_view_y(&lens, &full, 1.5, &[]) - row_fov_y).abs() < 1.0e-6);
+}
