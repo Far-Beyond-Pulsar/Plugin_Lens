@@ -3,7 +3,9 @@
 
 use engine_backend::scene::helio_bridge::SceneRowsRegistration;
 use engine_backend::scene::{ClassSpec, ComponentsBuilder};
-use engine_backend::subsystems::render::{RenderFeatureRegistration, ViewOverscanRegistration};
+use engine_backend::subsystems::render::{
+    RenderFeatureRegistration, ViewFieldOfViewRegistration, ViewOverscanRegistration,
+};
 use lens_component::CameraLensComponent;
 
 /// Everything the plugin registers for a game (and the editor).
@@ -45,6 +47,14 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
         origin: p.origin(),
         name: "lens.overscan",
         overscan: lens_component::camera_lens_view_overscan,
+    });
+
+    // A lensed view renders the field of view of its focal length on its
+    // sensor, like a physical camera.
+    p.add(ViewFieldOfViewRegistration {
+        origin: p.origin(),
+        name: "lens.field_of_view",
+        field_of_view: lens_component::camera_lens_view_fov,
     });
 }
 

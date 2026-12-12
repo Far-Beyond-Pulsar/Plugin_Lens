@@ -388,10 +388,23 @@ lens: `cs_resolve` sets `focal_length_mm` to the bake's effective focal length a
 keeps `f_number` at or above the widest aperture the vignetting table was baked at
 (and `t_stop` at or above that), and sets `natural_vignette` to 1 for the flare
 pass (the bake's `cos^4` applies to its analytic sources too). The camera has to
-render the field of view of that focal length on the sensor (read it from
-`PrescriptionBank::efl_mm` or `lens_resolved`). A partial-frame prescription keeps
-the row's optics: the ray map is still the bake's tangent, so it is only
-consistent where the row's focal length matches.
+render the field of view of that focal length on the sensor:
+`ray_map::field_of_view_y(lens, elements, aspect, rays)` gives it, the vertical
+field of view in radians of the image the ray map reads. The sensor width spans
+the image width at the focal length (the full-frame prescription's
+`PrescriptionRays::efl_mm` when `rays` has its layer, else the row's
+`focal_length_mm`; both clamped as the map clamps them), so the vertical is
+`2 atan(sensor_width / (2 focal aspect))`: 50 mm on a 36 mm sensor is 39.6
+degrees across and, at 3:2, 27.0 degrees up. In Pulsar the host builds its frame
+projection with it, before widening it by the overscan: the editor-side
+`camera_lens_view_fov` (see "Field of view" in `.agents/LENS.md` at the repository
+root), `None` when the view has no enabled lens or the lens's
+`drive_field_of_view` is off (the camera keeps its own field of view; the ray map
+still works in the lens's own tangent units, as it did before the camera followed
+the lens, so distortion and focus are physically scaled only where the two
+agree). A
+partial-frame prescription keeps the row's optics: the ray map is still the
+bake's tangent, so it is only consistent where the row's focal length matches.
 
 **Host API.** `PrescriptionBank::new(&device, &[&LensBake, ..])` uploads the bakes
 as one read-only storage buffer of 32-bit words (a directory, a header per lens,
