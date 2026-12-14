@@ -17,7 +17,7 @@ use helio_scene_join::{
 };
 use lens_component::{
     CameraLensComponent, LENS_ELEMENT_SLOTS, LensElementKind, LensElementProps, LensPreset,
-    LensProjectionModel, LensRegionShape, camera_lens_view_overscan,
+    LensProjectionModel, LensRegionShape, camera_lens_view_fov, camera_lens_view_overscan,
 };
 use pulsar_scenedb::{Entity, SceneDb};
 
@@ -304,4 +304,125 @@ fn the_cameras_overscan_is_the_one_the_lens_row_carries() {
     let mut bare = SceneDb::new();
     camera(&mut bare, fisheye_35mm());
     assert_eq!(camera_lens_view_overscan(&bare.world, 0, 1.5), 1.0);
+}
+
+/// The vertical field of view of `focal` mm on a 36 mm wide sensor across an
+/// image of `aspect`.
+fn fov_y_of(focal: f32, aspect: f32) -> f32 {
+    2.0 * (18.0 / (focal * aspect)).atan()
+}
+
+fn assert_fov(got: Option<f32>, want: f32) {
+    let got = got.expect("the lens drives the field of view");
+    assert!(
+        (got - want).abs() < 1.0e-6,
+        "{} vs {} degrees",
+        got.to_degrees(),
+        want.to_degrees()
+    );
+}
+
+#[test]
+fn an_enabled_lens_sets_its_views_field_of_view_from_focal_length_and_sensor() {
+    let mut scene = SceneDb::new();
+    let lens = camera(&mut scene, CameraLensComponent::default());
+    // 50 mm on 36 x 24: 39.6 degrees across, 27.0 up at 3:2, 22.9 at 16:9.
+    assert_fov(
+        camera_lens_view_fov(&scene.world, 0, 1.5),
+        fov_y_of(50.0, 1.5),
+    );
+    assert!((fov_y_of(50.0, 1.5).to_degrees() - 26.9915).abs() < 1.0e-3);
+    assert_fov(
+        camera_lens_view_fov(&scene.world, 0, 16.0 / 9.0),
+        fov_y_of(50.0, 16.0 / 9.0),
+    );
+    // Through the engine's registration, as the frame camera reads it.
+    assert_fov(
+        engine_backend::subsystems::render::helio_renderer::render_features::view_field_of_view(
+            &scene.world,
+            0,
+            1.5,
+        ),
+        fov_y_of(50.0, 1.5),
+    );
+    // A preset's focal length applies.
+    scene
+        .world
+        .get_mut::<CameraLensComponent>(lens)
+        .unwrap()
+        .preset = LensPreset::Portrait85mmF1_4;
+    assert_fov(
+        camera_lens_view_fov(&scene.world, 0, 1.5),
+        fov_y_of(85.0, 1.5),
+    );
+    scene
+        .world
+        .get_mut::<CameraLensComponent>(lens)
+        .unwrap()
+        .preset = LensPreset::Custom;
+
+    // No lens for the view, a disabled instance, a lens that is off and a
+    // lens that opts out: the camera keeps its own field of view.
+    assert_eq!(camera_lens_view_fov(&scene.world, 9, 1.5), None);
+    attachments::set_enabled(&mut scene.world, lens, false);
+    assert_eq!(camera_lens_view_fov(&scene.world, 0, 1.5), None);
+    attachments::set_enabled(&mut scene.world, lens, true);
+    scene
+        .world
+        .get_mut::<CameraLensComponent>(lens)
+        .unwrap()
+        .enabled = false;
+    assert_eq!(camera_lens_view_fov(&scene.world, 0, 1.5), None);
+    scene
+        .world
+        .get_mut::<CameraLensComponent>(lens)
+        .unwrap()
+        .enabled = true;
+    scene
+        .world
+        .get_mut::<CameraLensComponent>(lens)
+        .unwrap()
+        .drive_field_of_view = false;
+    assert_eq!(camera_lens_view_fov(&scene.world, 0, 1.5), None);
+    assert_eq!(
+        engine_backend::subsystems::render::helio_renderer::render_features::view_field_of_view(
+            &scene.world,
+            0,
+            1.5,
+        ),
+        None
+    );
+    let bare = SceneDb::new();
+    assert_eq!(camera_lens_view_fov(&bare.world, 0, 1.5), None);
+}
+
+#[test]
+fn the_mirrored_field_of_view_follows_the_aspect_and_edits() {
+    let Some((device, queue)) = device() else {
+        eprintln!("skipping: no GPU adapter available");
+        return;
+    };
+    let mut scene = SceneDb::new();
+    let lens = camera(&mut scene, fisheye_35mm());
+    engine_backend::scene::ensure_gpu_mirror(&mut scene, Arc::clone(&device), Arc::clone(&queue));
+    assert_fov(
+        camera_lens_view_fov(&scene.world, 0, 1.5),
+        fov_y_of(35.0, 1.5),
+    );
+    // The camera's field of view comes first, then the overscan widens it.
+    let overscan = camera_lens_view_overscan(&scene.world, 0, 1.5);
+    assert!(overscan > 1.0);
+    assert_fov(
+        camera_lens_view_fov(&scene.world, 0, 16.0 / 9.0),
+        fov_y_of(35.0, 16.0 / 9.0),
+    );
+    scene
+        .world
+        .get_mut::<CameraLensComponent>(lens)
+        .unwrap()
+        .focal_length_mm = 50.0;
+    assert_fov(
+        camera_lens_view_fov(&scene.world, 0, 16.0 / 9.0),
+        fov_y_of(50.0, 16.0 / 9.0),
+    );
 }

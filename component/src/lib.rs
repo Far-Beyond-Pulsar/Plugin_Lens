@@ -9,8 +9,9 @@
 //!   flare it drives, `helio_pass_flare::LensFlareFeature`), its scene rows
 //!   ([`register_columns`], [`derivation`]: the lens source rows the
 //!   plugin's join publishes as `camera_lenses`, and the element rows) and
-//!   how much wider than its frame a lensed view renders
-//!   ([`camera_lens_view_overscan`]).
+//!   how a lensed view's camera renders: the field of view of its focal
+//!   length on its sensor ([`camera_lens_view_fov`]) and how much wider than
+//!   its frame ([`camera_lens_view_overscan`]).
 //!
 //! This crate registers nothing itself but its type's SceneDB attachments
 //! (GPU mirror and clear, script methods, inspector hints): the plugin's

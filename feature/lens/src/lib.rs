@@ -259,6 +259,10 @@ impl Bundled {
 /// neutral stand-ins (no lens row, no elements).
 #[derive(Default, Clone, Copy)]
 pub struct LensInputs<'a> {
+    /// No row of `camera_lenses` enables a lens (`SceneBufferLiveness`, read
+    /// back when the rows change; live until known): only the pass-through
+    /// composite runs, not the stages whose work is zero groups.
+    pub idle: bool,
     pub camera: Option<&'a wgpu::Buffer>,
     pub depth: Option<&'a wgpu::TextureView>,
     pub lenses: Option<&'a wgpu::Buffer>,
@@ -429,6 +433,9 @@ pub struct LensPass {
     input_key: &'static str,
     /// The image the input may be a view of (`helio_frame_api::color::alias`).
     input_alias: Option<&'static str>,
+    /// Whether any lens row is enabled, and so whether the lens stages have work.
+    liveness: helio_core::SceneBufferLiveness,
+    idle: bool,
     stages: [Stage; STAGES],
     sampler: wgpu::Sampler,
     /// Indirect dispatch triples, sized by `cs_resolve` from the lens row.
@@ -678,6 +685,8 @@ impl LensPass {
             limits: LensLimits::default(),
             input_key: helio_frame_api::color::SCENE_COLOR,
             input_alias: None,
+            liveness: helio_core::SceneBufferLiveness::with_row_predicate(lens_row_is_enabled),
+            idle: false,
             stages,
             sampler: device.create_sampler(&wgpu::SamplerDescriptor {
                 label: Some("Lens sampler"),
@@ -1074,6 +1083,13 @@ impl LensPass {
         );
         // Every later dispatch is GPU-sized: zero groups while the view has no
         // enabled lens, except the composite, which copies the image through.
+        if scene.idle {
+            // Every stage before the composite dispatches zero groups with no
+            // lens, and each is a compute pass of its own: only the
+            // composite, which copies the image through, has work.
+            self.dispatch(cmds, COMPOSITE, &groups[COMPOSITE], COMPOSITE as u64 - 1);
+            return;
+        }
         for (stage, group) in groups.iter().enumerate().take(COMPOSITE + 1).skip(COC) {
             self.dispatch(cmds, stage, group, stage as u64 - 1);
         }
@@ -1105,6 +1121,11 @@ impl LensPass {
     }
 }
 
+/// Whether a `camera_lenses` row enables its lens (its second word).
+fn lens_row_is_enabled(row: &[u8]) -> bool {
+    row.get(4..8).is_some_and(|word| word != [0, 0, 0, 0])
+}
+
 impl RenderPass for LensPass {
     fn scene_buffers(&self) -> &'static [&'static str] {
         &["camera_lenses", "lens_elements"]
@@ -1131,6 +1152,9 @@ impl RenderPass for LensPass {
         builder.read(helio_lens_api::LENS_OVERRIDES);
     }
     fn prepare(&mut self, ctx: &PrepareContext) -> HelioResult<()> {
+        let rows = ctx.scene_buffers.get(helio_core::BufferKey::of("camera_lenses"));
+        self.liveness.update(ctx.device, ctx.queue, rows);
+        self.idle = !rows.is_some_and(|handle| self.liveness.maybe_live(handle));
         let frame = self.limits.frame(ctx.delta_time.max(0.0));
         ctx.queue
             .write_buffer(&self.frame, 0, bytemuck::cast_slice(&frame));
@@ -1191,6 +1215,7 @@ impl RenderPass for LensPass {
                 })
             });
         let scene = LensInputs {
+            idle: self.idle,
             camera: Some(ctx.camera),
             depth: Some(ctx.depth),
             aperture_shapes: ctx
