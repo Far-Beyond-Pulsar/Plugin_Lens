@@ -1,4 +1,5 @@
 //!use helio_prelude
+//!use frame_hash
 //!use lens_flare
 //!use lens_overrides
 
@@ -2371,13 +2372,7 @@ fn cs_composite(@builtin(global_invocation_id) id: vec3<u32>) {
 // texels are about as wide.
 
 fn ab_hash(p: vec2<u32>) -> f32 {
-    var h = p.x * 0x27d4eb2du ^ p.y * 0x165667b1u;
-    h ^= h >> 15u;
-    h *= 0x85ebca6bu;
-    h ^= h >> 13u;
-    h *= 0xc2b2ae35u;
-    h ^= h >> 16u;
-    return f32(h >> 8u) / 16777216.0;
+    return frame_unit(frame_hash2(p).x);
 }
 
 @compute @workgroup_size(8, 8)
