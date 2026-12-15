@@ -67,7 +67,7 @@ status = "unverified"
 [[buffer]]
 key = "camera_lenses"
 producers = ["LensComponent"]
-consumers = ["helio-pass-lens"]
+consumers = ["helio-pass-flare", "helio-pass-lens"]
 owner = "helio-scene-derivations environment join (execution output, one row per component instance)"
 disposition = "keep: the camera's lens, matched to its view by view_id; the first enabled row wins and none disables the lens. The join copies each placed, enabled lens's camera_lens_sources row (a LensComponent), so the instance switch turns the lens off. helio_pass_lens::host_rows::LensComponent, which standalone hosts author, names the same buffer"
 target_contract = "Phase 6; 03-gpu-reflection-and-rendering.md"
@@ -109,7 +109,7 @@ status = "verified"
 [[pass]]
 crate = "helio-pass-flare"
 in_default_graph = false
-reads = ["scene_lights"]
+reads = ["camera_lenses", "scene_lights"]
 owner = "helio-presets (mapping); helio-pass-flare (algorithm)"
 disposition = "keep: reads scene_lights, the scene join's output from each LightComponent's derived LightSourceRow and its owner transform (Phases 2 and 4)"
 target_contract = "Phase 6; 03-gpu-reflection-and-rendering.md"
