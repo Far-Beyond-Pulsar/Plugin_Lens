@@ -911,9 +911,9 @@ impl RenderPass for LensFlarePass {
         if let Some(alias) = self.input_alias {
             builder.read(alias);
         }
-        // Analytic light sources: current-frame shadows for lens visibility.
-        builder.read(helio_light_api::SHADOW_ATLAS);
-        builder.read(helio_light_api::SHADOW_MATRICES);
+        // Analytic light sources: current-frame shadows for lens visibility (optional when shadow atlas is omitted).
+        builder.read_optional(helio_light_api::SHADOW_ATLAS);
+        builder.read_optional(helio_light_api::SHADOW_MATRICES);
         builder.read(DIRT_KEY);
         builder.read(RESOLVED_KEY);
         builder.read_optional(helio_portal_api::PORTAL_MASK);
@@ -924,10 +924,16 @@ impl RenderPass for LensFlarePass {
     fn prepare(&mut self, ctx: &helio_core::PrepareContext) -> HelioResult<()> {
         // History starts black and stays valid, so the lens fades in rather
         // than popping on the first frame or after being enabled.
-        let rows = ctx.scene_buffers.get(helio_core::BufferKey::of("camera_lenses"));
+        let rows = ctx
+            .scene_buffers
+            .get(helio_core::BufferKey::of("camera_lenses"));
         self.liveness.update(ctx.device, ctx.queue, rows);
         let live = rows.is_some_and(|handle| self.liveness.maybe_live(handle));
-        self.quiet_frames = if live { 0 } else { self.quiet_frames.saturating_add(1) };
+        self.quiet_frames = if live {
+            0
+        } else {
+            self.quiet_frames.saturating_add(1)
+        };
         let params = [ctx.delta_time.max(0.0), 1.0, 0.0, 0.0];
         ctx.queue
             .write_buffer(&self.temporal_params, 0, bytemuck::cast_slice(&params));
