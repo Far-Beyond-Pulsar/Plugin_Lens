@@ -460,6 +460,7 @@ fn build_scene(
             light_function_index: 0,
             ies_angle_scale: 0.0,
             ies_angle_offset: 0.0,
+            ..Default::default()
         },
     );
 
@@ -491,6 +492,7 @@ fn build_scene(
             light_function_index: 0,
             ies_angle_scale: 0.0,
             ies_angle_offset: 0.0,
+            ..Default::default()
         },
     );
 

@@ -94,7 +94,8 @@ const USER_HOOKS: [(&str, &str); 3] = [
 
 /// The api snippets `lens.wgsl` opts into: the flare settings block it
 /// resolves and the volumes' blendable overrides it applies.
-const SNIPPETS: [helio_core::shader::ShaderSnippet; 2] = [
+const SNIPPETS: [helio_core::shader::ShaderSnippet; 3] = [
+    helio_frame_api::sampling::HASH_SNIPPET,
     helio_lens_api::FLARE_SNIPPET,
     helio_lens_api::OVERRIDES_SNIPPET,
 ];

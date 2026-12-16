@@ -484,9 +484,9 @@ fn camera_buffer(device: &wgpu::Device) -> wgpu::Buffer {
     })
 }
 
-/// One unshadowed point light (128-byte GpuLight row).
+/// One unshadowed point light (a `GpuLight` row).
 fn light_buffer(device: &wgpu::Device, position: [f32; 3], candela: f32) -> wgpu::Buffer {
-    let mut row = [0u32; 32];
+    let mut row = [0u32; helio_light_api::GPU_LIGHT_BYTES / 4];
     let floats = [
         position[0],
         position[1],
