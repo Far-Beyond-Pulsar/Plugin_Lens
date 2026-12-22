@@ -2669,11 +2669,40 @@ fn view_optics_of(row: &LensRow, elements: &[LensElementRow], aspect: f32) -> Vi
 
 /// The lens of render view `view_id`, as the pass reads it: the lowest
 /// enabled row of the view, with that row.
-fn view_lens(world: &pulsar_scenedb::World, view_id: u32) -> Option<(u32, &CameraLensComponent)> {
+fn view_lens(
+    world: &pulsar_scenedb::World,
+    view_id: u32,
+) -> Option<(pulsar_scenedb::Entity, &CameraLensComponent)> {
     pulsar_scene_model::attachments::enabled_components::<CameraLensComponent>(world)
         .filter(|(_, _, lens)| lens.enabled && lens.view_id == view_id)
         .min_by_key(|(instance, _, _)| instance.index())
-        .map(|(instance, _, lens)| (instance.index(), lens))
+        .map(|(instance, _, lens)| (instance, lens))
+}
+
+/// The lens instance that sets the field of view of render view `view_id`:
+/// the view's lens, unless it opts out (`drive_field_of_view` off).
+pub fn camera_lens_view_fov_source(
+    world: &pulsar_scenedb::World,
+    view_id: u32,
+) -> Option<pulsar_scenedb::Entity> {
+    view_lens(world, view_id)
+        .filter(|(_, lens)| lens.drive_field_of_view)
+        .map(|(instance, _)| instance)
+}
+
+/// A focal length below this is more likely a mistake than an 8 mm fisheye.
+pub const MIN_PLAUSIBLE_FOCAL_LENGTH_MM: f32 = 8.0;
+
+/// The warning for a lens whose focal length (its preset's, unless it is
+/// custom) is implausibly short.
+pub fn camera_lens_focal_length_warning(lens: &CameraLensComponent) -> Option<String> {
+    let focal = lens.to_rows(0).0.focal_length_mm;
+    (focal < MIN_PLAUSIBLE_FOCAL_LENGTH_MM).then(|| {
+        format!(
+            "A {focal} mm focal length is under {MIN_PLAUSIBLE_FOCAL_LENGTH_MM} mm: \
+             check it is meant, the view becomes extremely wide when the lens drives it."
+        )
+    })
 }
 
 /// The view optics of `lens` at `row` for `aspect`, as its GPU row was last
@@ -2730,7 +2759,7 @@ pub fn camera_lens_view_overscan(world: &pulsar_scenedb::World, view_id: u32, as
     let Some((row, lens)) = view_lens(world, view_id) else {
         return 1.0;
     };
-    mirrored_view_optics(mirror, row, lens, usable_aspect(aspect))
+    mirrored_view_optics(mirror, row.index(), lens, usable_aspect(aspect))
         .map_or(1.0, |optics| optics.overscan)
 }
 
@@ -2760,7 +2789,7 @@ pub fn camera_lens_view_fov(
     }
     let aspect = usable_aspect(aspect);
     let optics = match world.gpu_mirror() {
-        Some(mirror) => mirrored_view_optics(mirror, row, lens, aspect)?,
+        Some(mirror) => mirrored_view_optics(mirror, row.index(), lens, aspect)?,
         None => {
             let (row, elements) = lens.to_rows(0);
             view_optics_of(&row, &elements, aspect)

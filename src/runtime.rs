@@ -7,6 +7,8 @@ use engine_backend::subsystems::render::{
     RenderFeatureRegistration, ViewFieldOfViewRegistration, ViewOverscanRegistration,
 };
 use lens_component::CameraLensComponent;
+use pulsar_settings::overrides::SettingRef;
+use pulsar_world_registry::ComponentWarningRegistration;
 
 /// Everything the plugin registers for a game (and the editor).
 pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
@@ -55,6 +57,23 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
         origin: p.origin(),
         name: "lens.field_of_view",
         field_of_view: lens_component::camera_lens_view_fov,
+        source: lens_component::camera_lens_view_fov_source,
+        overrides: SettingRef {
+            namespace: pulsar_settings::project::rendering::NS,
+            owner: pulsar_settings::project::rendering::OWNER,
+            key: "camera_fov_y_degrees",
+        },
+    });
+
+    // An implausibly short focal length is flagged on the component.
+    p.add(ComponentWarningRegistration {
+        origin: p.origin(),
+        class_name: "CameraLensComponent",
+        warning: |value| {
+            value
+                .downcast_ref::<CameraLensComponent>()
+                .and_then(lens_component::camera_lens_focal_length_warning)
+        },
     });
 }
 
