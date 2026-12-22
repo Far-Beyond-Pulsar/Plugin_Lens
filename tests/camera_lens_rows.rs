@@ -426,3 +426,40 @@ fn the_mirrored_field_of_view_follows_the_aspect_and_edits() {
         fov_y_of(50.0, 16.0 / 9.0),
     );
 }
+
+#[test]
+fn a_driving_lens_names_its_object_and_the_setting_it_overrides() {
+    use engine_backend::subsystems::render::helio_renderer::render_features::{
+        view_field_of_view_override, view_optics_field_of_view,
+    };
+    let mut scene = SceneDb::new();
+    let lens = camera(&mut scene, CameraLensComponent::default());
+    let drawn = view_optics_field_of_view(&scene.world, 0, 1.5).expect("the lens drives the view");
+    let found = view_field_of_view_override(&scene.world, 0, drawn).expect("an override");
+    assert_eq!(found.object, "camera");
+    assert_eq!(found.value, "27.0°");
+    assert_eq!(found.setting.owner, "rendering");
+    assert_eq!(found.setting.key, "camera_fov_y_degrees");
+
+    scene
+        .world
+        .get_mut::<CameraLensComponent>(lens)
+        .unwrap()
+        .drive_field_of_view = false;
+    assert_eq!(view_field_of_view_override(&scene.world, 0, drawn), None);
+}
+
+#[test]
+fn a_focal_length_under_8_mm_is_warned_on_the_component() {
+    let check = pulsar_world_registry::component_warning_check("CameraLensComponent")
+        .expect("the lens registers a check");
+    let mut lens = CameraLensComponent::default();
+    assert_eq!(check(&lens), None);
+    lens.focal_length_mm = 8.0;
+    assert_eq!(check(&lens), None, "an 8 mm fisheye is a real lens");
+    lens.focal_length_mm = 1.0;
+    assert!(check(&lens).is_some_and(|text| text.contains("1 mm")));
+    // A preset's focal length is the one in effect.
+    lens.preset = LensPreset::Portrait85mmF1_4;
+    assert_eq!(check(&lens), None);
+}
