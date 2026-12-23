@@ -3,6 +3,7 @@
 //!use lens_flare
 //!use shadow_atlas
 //!use shadow_lookup
+//!use lens_light_reach
 
 // ── Scene-linear lens response ───────────────────────────────────────────────
 //
@@ -14,8 +15,9 @@
 //   * Analytic: scene lights are lens sources in their own right, so a light
 //     just outside the frame still flares, and a light entering or leaving
 //     the frame hands over continuously between the two paths. Visibility is
-//     the light's own shadow map at the lens (the light sees the lens exactly
-//     when the lens sees the light), and the depth buffer on screen.
+//     what stands between it and the lens (its own shadow map there, as the
+//     light sees the lens exactly when the lens sees the light, or rays), and
+//     the depth buffer on screen.
 //
 // Both paths use the same pupil, rim and coating model, and the same energy
 // calibration: the analytic source is expressed in the quarter-resolution
@@ -64,9 +66,7 @@ struct LensSources {
 @group(1) @binding(0) var<storage, read> cameras: array<Camera, 2>;
 @group(1) @binding(1) var<storage, read> lights: array<GpuLight>;
 @group(1) @binding(2) var scene_depth: texture_depth_2d;
-@group(1) @binding(3) var<storage, read> shadow_matrices: array<LightMatrix>;
-@group(1) @binding(4) var shadow_atlas: texture_depth_2d_array;
-@group(1) @binding(5) var shadow_samp: sampler_comparison;
+// 3 to 5: the shadow maps, where they say what reaches the lens (`shadow_visibility`).
 @group(1) @binding(6) var<storage, read_write> sources: LensSources;
 @group(1) @binding(7) var dirt_tex: texture_2d<f32>;
 @group(1) @binding(8) var dirt_samp: sampler;
@@ -256,30 +256,6 @@ fn cs_extract(@builtin(global_invocation_id) id: vec3<u32>) {
 
 // ── Analytic sources ─────────────────────────────────────────────────────────
 
-
-/// Does `light` reach the lens at `p`? Reciprocity: this is also whether the
-/// lens sees the light, whether or not the light is inside the frame.
-/// Lights without a shadow map give no occlusion information and count as
-/// visible; the field margin still limits how far off-frame they reach.
-fn shadow_visibility(light: GpuLight, p: vec3<f32>) -> f32 {
-    if light.shadow_index == LIGHT_NO_SHADOW || textureDimensions(shadow_atlas).x <= 1u { return 1.0; }
-    var layer = light.shadow_index;
-    if light_shadow_is_cube(light) {
-        layer = light.shadow_index + point_light_face(p - light.position_range.xyz);
-    }
-    // Directional: the lens sits at distance zero, which is always cascade 0.
-    if layer >= arrayLength(&shadow_matrices) { return 1.0; }
-    let proj = shadow_project(shadow_matrices[layer].mat, p);
-    if !proj.valid { return 1.0; }
-    // Four taps around the lens position soften the handover at shadow edges.
-    let texel = 1.0 / vec2<f32>(textureDimensions(shadow_atlas));
-    var lit = 0.0;
-    for (var k = 0u; k < 4u; k++) {
-        let o = vec2(f32(k & 1u) - 0.5, f32(k >> 1u) - 0.5) * texel;
-        lit += budget_compare(shadow_atlas, shadow_samp, proj.uv + o, u32(layer), proj.depth, 32u);
-    }
-    return lit * 0.25;
-}
 
 /// Fraction of the source disk not hidden by opaque geometry on screen.
 fn depth_visibility(uv: vec2<f32>, radius: f32, light_depth: f32, aspect: f32) -> f32 {

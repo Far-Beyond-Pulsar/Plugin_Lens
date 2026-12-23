@@ -11,11 +11,15 @@ provides = [
   # The flare settings and the blendable overrides other kinds' volumes publish.
   { id = "pulsar.lens.api", kind = "api", members = ["helio-lens-api"], version = 1 },
 ]
-# Optional: the lens flare runs without lights on the frame's stand-in.
+# Optional: the lens flare runs without lights on the frame's stand-in. The
+# meshes' ray rows and the materials' cut-outs say what reaches the lens where
+# the frame is ray traced.
 requires = [
   { id = "pulsar.lights.rows", optional = true },
   { id = "pulsar.lights.api", optional = true },
   { id = "pulsar.portals.api", optional = true },
+  { id = "pulsar.meshes.api", optional = true },
+  { id = "pulsar.materials.api", optional = true },
 ]
 
 # The plugin's root crate (the package in this directory): the one place it
