@@ -661,6 +661,7 @@ fn capture_all() {
         format,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let view = target.create_view(&Default::default());
     let camera = Camera::perspective_look_at(
@@ -1335,6 +1336,7 @@ fn probe() {
         format,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let view = target.create_view(&Default::default());
     let camera_at = |eye: glam::Vec3, look_at: glam::Vec3| {
