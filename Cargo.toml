@@ -8,12 +8,21 @@ description = "Camera Lens (`pulsar.lens`): the plugin's root crate, the one pla
 autoexamples = false
 
 [features]
+default = ["gpu"]
+# What draws the plugin's components. A dedicated server builds the plugin
+# without it: the components are there, with nothing to show them.
+gpu = [
+    "dep:helio-pass-lens",
+    "dep:helio",
+    "lens_component/gpu",
+    "engine_backend/render",
+]
 # The plugin as a library of its own, loaded by the editor from plugins/editor:
 # cargo build -p <this package> --release --features dll
 dll = ["editor", "dep:plugin_editor_api", "plugin_editor_api/editor", "plugin_editor_api/shared-dylibs"]
 # The inspector's editor of the element stack (a reflected list). Hosts
 # turn it on with the rest of the installed set's editor registrations.
-editor = ["dep:ui_common"]
+editor = ["gpu", "dep:ui_common"]
 
 [dependencies]
 # The plugin library's editor plugin entry point (feature `dll`).
@@ -21,13 +30,13 @@ plugin_editor_api = { workspace = true, optional = true }
 # The plugin gate and the registrations' collection.
 pulsar_plugins = { workspace = true }
 # The plugin's crates.
-lens_component = { workspace = true }
-helio-pass-lens = { workspace = true }
+lens_component = { path = "component", default-features = false }
+helio-pass-lens = { workspace = true, optional = true }
 # The renderer config the lens limits go into, and their registration.
-helio = { workspace = true }
+helio = { workspace = true, optional = true }
 pulsar_settings = { workspace = true }
 # The engine seams the plugin registers into.
-engine_backend = { path = "../../../crates/core/engine_backend", default-features = false, features = ["render"] }
+engine_backend = { path = "../../../crates/core/engine_backend", default-features = false }
 pulsar_world_registry = { workspace = true }
 # The editor's reflected list editor (with `editor`).
 ui_common = { workspace = true, optional = true }

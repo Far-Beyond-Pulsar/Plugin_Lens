@@ -5,9 +5,17 @@ edition = "2021"
 description = "The lens's public contract: the flare settings the lens pass resolves per view, and the blendable overrides (focus distance, vignette strength, chromatic aberration amount) other kinds' volumes may contribute, with their WGSL. The one crate another kind reads a lens concept from."
 license = "MPL-2.0"
 
+[features]
+default = ["gpu"]
+# The passes. Without it the crate is its rows' plain data: what a dedicated
+# server's components take their values from.
+gpu = [
+    "dep:helio-core",
+]
+
 [dependencies]
 bytemuck = { workspace = true, features = ["derive"] }
-helio-core = { workspace = true }
+helio-core = { workspace = true, optional = true }
 
 [dev-dependencies]
 naga = { version = "31", features = ["wgsl-in"] }
