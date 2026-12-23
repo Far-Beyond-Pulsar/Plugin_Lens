@@ -2,7 +2,6 @@
 
 use super::*;
 
-
 /// Registers the lenses' source-row and element-row columns.
 pub fn register_columns(
     store: &mut pulsar_scenedb::gpu::SceneGpuStore,

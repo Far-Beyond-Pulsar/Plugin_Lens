@@ -2,7 +2,9 @@
 //! dedicated server is built without it.
 
 use engine_backend::scene::helio_bridge::SceneRowsRegistration;
-use engine_backend::subsystems::render::{RenderFeatureRegistration, ViewFieldOfViewRegistration, ViewOverscanRegistration};
+use engine_backend::subsystems::render::{
+    RenderFeatureRegistration, ViewFieldOfViewRegistration, ViewOverscanRegistration,
+};
 use lens_component::CameraLensComponent;
 use pulsar_settings::overrides::SettingRef;
 use pulsar_world_registry::ComponentWarningRegistration;
