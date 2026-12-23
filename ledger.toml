@@ -36,7 +36,7 @@ status = "verified"
 
 [[schema]]
 type = "CameraLensSourceRow"
-path = "lens_component::component::CameraLensSourceRow"
+path = "lens_component::component::rows::CameraLensSourceRow"
 buffers = ["camera_lens_sources"]
 clears_on_remove = true
 releases_var_len = false
@@ -50,7 +50,7 @@ status = "verified"
 
 [[schema]]
 type = "LensElementGpuRow"
-path = "lens_component::component::LensElementGpuRow"
+path = "lens_component::component::rows::LensElementGpuRow"
 buffers = ["lens_elements"]
 clears_on_remove = true
 releases_var_len = false
