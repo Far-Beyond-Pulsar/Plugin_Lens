@@ -80,6 +80,9 @@ jobs:
         with:
           components: rustfmt, clippy
           cache-workspaces: pulsar
+          # As Pulsar-Native's CI: the action's default (`-D warnings`) fails the build on the
+          # engine's warnings and replaces the flags of Pulsar's .cargo/config.toml.
+          rustflags: ""
 
       - name: Free disk space
         run: |
@@ -148,4 +151,10 @@ jobs:
         timeout-minutes: 60
         run: |
           # shellcheck disable=SC2086 # one -p per word
-          cargo nextest run --profile ci $PACKAGES $ROOT_FEATURES --no-fail-fast --no-tests=pass
+          # Built first: tests load the implementation libraries at run time, which nextest does
+          # not build. With telemetry, as the demo turns it on in SceneDB's interface.
+          IMPL="-p scenedb_impl -p profiling_impl -p pulsar_workspace_hack --features scenedb_impl/telemetry"
+          # shellcheck disable=SC2086 # one -p per word
+          cargo build $PACKAGES $ROOT_FEATURES $IMPL --all-targets
+          # shellcheck disable=SC2086 # one -p per word
+          cargo nextest run --profile ci $PACKAGES $ROOT_FEATURES $IMPL --no-fail-fast --no-tests=pass
