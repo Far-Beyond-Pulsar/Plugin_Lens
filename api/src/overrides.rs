@@ -21,6 +21,7 @@ pub const LENS_OVERRIDES: &str = "lens_overrides";
 
 /// `LensVolumeOverrides`, `LensOverrides` and their functions in WGSL
 /// (`//!use lens_overrides`).
+#[cfg(feature = "gpu")]
 pub const OVERRIDES_SNIPPET: helio_core::shader::ShaderSnippet =
     helio_core::wgsl_snippet!("//!use lens_overrides", "../shaders/lens_overrides.wgsl");
 

@@ -6,6 +6,7 @@
 pub const FLARE_SETTINGS: &str = "lens_flare_settings";
 
 /// `LensFlare` in WGSL (`//!use lens_flare`).
+#[cfg(feature = "gpu")]
 pub const FLARE_SNIPPET: helio_core::shader::ShaderSnippet =
     helio_core::wgsl_snippet!("//!use lens_flare", "../shaders/lens_flare.wgsl");
 

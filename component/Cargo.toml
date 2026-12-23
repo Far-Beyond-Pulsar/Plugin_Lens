@@ -10,9 +10,22 @@ description = "Camera lenses (pulsar.lens): the camera lens component, its rows,
 name = "lens_component"
 
 [features]
-# `#[derive(SceneStore)]` checks the deriving crate's own `gpu` feature.
 default = ["gpu"]
-gpu = []
+# The rendering half: the rows, the passes and their settings. A dedicated
+# server builds the components without it.
+gpu = [
+    "dep:bytemuck",
+    "dep:wgpu",
+    "dep:helio-feature-api",
+    "dep:helio-scene-join",
+    "dep:helio-pass-lens",
+    "dep:helio-pass-flare",
+    "helio-lens-api/gpu",
+    "helio_component/gpu",
+    "pulsar_scenedb/gpu",
+    "pulsar_scene_model/gpu",
+]
+# `#[derive(SceneStore)]` checks the deriving crate's own `gpu` feature.
 
 [dependencies]
 engine_class_derive = { workspace = true }
@@ -26,13 +39,13 @@ helio_component = { workspace = true }
 tracing = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
-bytemuck = { workspace = true, features = ["derive"] }
-wgpu = { workspace = true }
-helio-feature-api = { workspace = true }
-helio-scene-join = { workspace = true }
-helio-pass-lens = { workspace = true }
-helio-pass-flare = { workspace = true }
-helio-lens-api = { workspace = true }
+bytemuck = { workspace = true, features = ["derive"], optional = true }
+wgpu = { workspace = true, optional = true }
+helio-feature-api = { workspace = true, optional = true }
+helio-scene-join = { workspace = true, optional = true }
+helio-pass-lens = { workspace = true, optional = true }
+helio-pass-flare = { workspace = true, optional = true }
+helio-lens-api = { path = "../api", default-features = false }
 
 [lints]
 workspace = true
