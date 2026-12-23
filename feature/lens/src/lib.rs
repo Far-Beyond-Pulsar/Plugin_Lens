@@ -1153,7 +1153,9 @@ impl RenderPass for LensPass {
         builder.read(helio_lens_api::LENS_OVERRIDES);
     }
     fn prepare(&mut self, ctx: &PrepareContext) -> HelioResult<()> {
-        let rows = ctx.scene_buffers.get(helio_core::BufferKey::of("camera_lenses"));
+        let rows = ctx
+            .scene_buffers
+            .get(helio_core::BufferKey::of("camera_lenses"));
         self.liveness.update(ctx.device, ctx.queue, rows);
         self.idle = !rows.is_some_and(|handle| self.liveness.maybe_live(handle));
         let frame = self.limits.frame(ctx.delta_time.max(0.0));
