@@ -83,6 +83,7 @@ fn image(
                 format: wgpu::TextureFormat::Rgba16Float,
                 usage: wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             },
             Default::default(),
             bytemuck::cast_slice(&texels),
@@ -756,6 +757,7 @@ fn far_depth(device: &wgpu::Device, queue: &wgpu::Queue) -> wgpu::TextureView {
         format: wgpu::TextureFormat::Depth32Float,
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let view = texture.create_view(&Default::default());
     let mut encoder = device.create_command_encoder(&Default::default());

@@ -143,6 +143,7 @@ fn image(device: &wgpu::Device, width: u32, height: u32, label: &str) -> wgpu::T
                 | wgpu::TextureUsages::RENDER_ATTACHMENT
                 | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         })
         .create_view(&Default::default())
 }
@@ -186,6 +187,7 @@ impl Targets {
             format: OUTPUT_FORMAT,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let pyramid_levels = (0..levels)
             .map(|level| {
@@ -402,6 +404,7 @@ pub fn aperture_shape_array(
                 format: APERTURE_SHAPE_FORMAT,
                 usage: wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             },
             wgpu::util::TextureDataOrder::LayerMajor,
             &data,
@@ -696,6 +699,7 @@ impl LensPass {
             format: APERTURE_SHAPE_FORMAT,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         Self {
             limits: LensLimits::default(),
@@ -788,6 +792,7 @@ impl LensPass {
                     format: wgpu::TextureFormat::R32Float,
                     usage: wgpu::TextureUsages::TEXTURE_BINDING,
                     view_formats: &[],
+                    texture_binding_view_dimension: None,
                 })
                 .create_view(&Default::default()),
             fallback_shapes_view: fallback_shapes.create_view(&wgpu::TextureViewDescriptor {
@@ -810,6 +815,7 @@ impl LensPass {
                     format: MASK_FORMAT,
                     usage: wgpu::TextureUsages::TEXTURE_BINDING,
                     view_formats: &[],
+                    texture_binding_view_dimension: None,
                 })
                 .create_view(&wgpu::TextureViewDescriptor {
                     dimension: Some(wgpu::TextureViewDimension::D2Array),
