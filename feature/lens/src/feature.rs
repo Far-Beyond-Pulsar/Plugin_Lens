@@ -28,10 +28,10 @@ impl Feature for LensFeature {
                 "Passes: Post",
                 "Lens elements: water drops, iris shapes and user lenses.",
                 |build| {
-                    let (iw, ih) = build.env.internal_size();
                     let input = color::current(build.env);
+                    let alias = color::alias(build.env);
                     let user = build.env.setting::<LensUser>().map(|user| user.0);
-                    let pass = LensPass::new_with_user(build.env.device, iw, ih, user)
+                    let pass = LensPass::new_with_user(build.env.device, user)
                         .with_limits(
                             build
                                 .env
@@ -40,10 +40,19 @@ impl Feature for LensFeature {
                                 .unwrap_or_default(),
                         )
                         .with_color_input(input)
-                        .with_color_alias(color::alias(build.env))
+                        .with_color_alias(alias)
                         .with_bundled_resources();
+                    // Without a lens the image goes on as it came. The chain
+                    // names one image a colour may stand in for, so an input
+                    // that already stands in for another is copied.
+                    let pass = if alias.is_none() {
+                        color::advance_aliasing(build.env, LENS_COLOR, input);
+                        pass.with_input_handed_on()
+                    } else {
+                        color::advance(build.env, LENS_COLOR);
+                        pass
+                    };
                     build.graph.add_pass(Box::new(pass));
-                    color::advance(build.env, LENS_COLOR);
                     Ok(())
                 },
             )

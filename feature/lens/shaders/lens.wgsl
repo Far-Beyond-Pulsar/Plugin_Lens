@@ -198,8 +198,8 @@ const DEFAULT_MAX_COC_PX: f32 = 32.0;
 const NO_ROW: u32 = 0xffffffffu;
 const MAX_ELEMENTS: u32 = 32u;
 const TILE: u32 = 16u;
-// Circles smaller than this (pixels, half the near-field cutoff of the
-// gather) are in focus for classification.
+// Circles up to this wide (pixels) are in focus: the composite keeps the
+// pixel's own value, and none joins the near field.
 const NEAR_COC: f32 = 0.5;
 
 const FOCUS_AUTO_POINT: u32 = 1u;
@@ -1030,7 +1030,8 @@ fn cs_tiles(
 
 /// Widens each tile's record by the circles of nearby tiles that reach it,
 /// so a tile's gather radius covers every source that can scatter into it.
-/// x becomes the search radius in pixels.
+/// x becomes the search radius in pixels, 0 where every source that reaches
+/// the tile is in focus: the composite takes nothing from the layers there.
 @compute @workgroup_size(8, 8)
 fn cs_dilate(@builtin(global_invocation_id) id: vec3<u32>) {
     // The tile grid is that of the circle texture.
@@ -1050,7 +1051,7 @@ fn cs_dilate(@builtin(global_invocation_id) id: vec3<u32>) {
             // Nearest pixel distance between the two tiles.
             let gap = max(f32(max(abs(du), abs(dv))) * f32(TILE) - f32(TILE - 1u), 0.0);
             let source_radius = raw.x * 0.5;
-            if source_radius > 0.0 && gap <= source_radius {
+            if raw.x > NEAR_COC && gap <= source_radius {
                 radius = max(radius, source_radius + 1.0);
                 seam = max(seam, raw.y);
                 lowest = min(lowest, raw.z);
@@ -1142,6 +1143,9 @@ struct Pupil {
     field_r: f32,
     // Focus shift of red, green and blue relative to green, in dioptres.
     shifts: vec3<f32>,
+    // Whether an element limited to a region takes part, so the pixels of a
+    // tile can have different pupils.
+    regional: bool,
     // False for a plain circle: no shape evaluation, no normalisation.
     shaped: bool,
     // A covering prescription's footprint masks: its header (NO_ROW with
@@ -1156,7 +1160,7 @@ struct Pupil {
     mean_near: f32,
 }
 
-/// The pupil at a gather pixel: the lens's own polygon iris, replaced by the
+/// The pupil at a field position: the lens's own polygon iris, replaced by the
 /// last PUPIL element whose region covers the pixel, plus the summed
 /// chromatic focus shifts. `uv` is the pixel in the unit square, `size` the
 /// image in pixels.
@@ -1184,6 +1188,7 @@ fn resolve_pupil(uv: vec2<f32>, size: vec2<f32>) -> Pupil {
     pp.fp_field = 0u;
     pp.fp_blend = 0.0;
     pp.fp_scale = 1.0;
+    pp.regional = false;
     var shifts = vec3(0.0);
 
     let q = (frame_uv(uv) - 0.5) * vec2(size.x / size.y, 1.0);
@@ -1195,6 +1200,10 @@ fn resolve_pupil(uv: vec2<f32>, size: vec2<f32>) -> Pupil {
     }
     for (var i = 0u; i < resolved.element_count; i++) {
         let e = element_at(resolved.element_first + i);
+        if (e.kind == ELEMENT_PUPIL || e.kind == ELEMENT_LONGITUDINAL_CA || e.kind == ELEMENT_PRESCRIPTION)
+            && e.region_kind != REGION_FULL_FRAME {
+            pp.regional = true;
+        }
         if e.kind == ELEMENT_PUPIL {
             if region_weight(e, q) < 0.5 { continue; }
             let p = e.params;
@@ -1238,10 +1247,6 @@ fn resolve_pupil(uv: vec2<f32>, size: vec2<f32>) -> Pupil {
             }
         }
     }
-    // In pixels of the frame, as the lens sees the field: the frame is
-    // 1 / overscan of the image.
-    let offset = (frame_uv(uv) - 0.5) * size;
-    let reach = length(offset);
     if rx.index != NO_ROW {
         let e = element_at(resolved.element_first + rx.index);
         let h = rx_header(e);
@@ -1256,11 +1261,6 @@ fn resolve_pupil(uv: vec2<f32>, size: vec2<f32>) -> Pupil {
             pp.cats_eye = 0.0;
             pp.barrel = 1.0;
             pp.fp_header = h;
-            let r = reach / size.x * resolved.sensor_width_mm / bank_f(h + H_HALF_DIAGONAL);
-            let n = bank[h + H_FP_FIELDS];
-            let b = rx_bracket(bank[h + H_FP_FIELD_LIST], n, r);
-            pp.fp_field = u32(b.x);
-            pp.fp_blend = b.y;
             pp.fp_scale = min(bank_f(h + H_FP_F_NUMBER) / resolved.f_number, 1.0);
         }
     }
@@ -1269,10 +1269,32 @@ fn resolve_pupil(uv: vec2<f32>, size: vec2<f32>) -> Pupil {
     pp.shaped = pp.blades >= 3u || pp.squeeze > 1.0001 || pp.cats_eye > 0.0 || pp.swirl != 0.0
         || pp.spherical != 0.0 || pp.onion > 0.0 || pp.apodization > 0.0
         || pp.obstruction > 0.0 || pp.texture_amount > 0.0 || pp.fp_header != NO_ROW;
+    return pupil_at(pp, uv, size);
+}
 
+/// `pp` seen from the field position `uv`: what of a pupil depends on the
+/// field beyond the regions of its elements.
+fn pupil_at(pp_in: Pupil, uv: vec2<f32>, size: vec2<f32>) -> Pupil {
+    var pp = pp_in;
+    // In pixels of the frame, as the lens sees the field: the frame is
+    // 1 / overscan of the image.
+    let offset = (frame_uv(uv) - 0.5) * size;
+    let reach = length(offset);
     pp.field_r = reach / (0.5 * length(size));
     pp.radial = select(vec2(1.0, 0.0), offset / max(reach, 1.0e-6), reach > 1.0e-4);
+    if pp.fp_header != NO_ROW {
+        let h = pp.fp_header;
+        let r = reach / size.x * resolved.sensor_width_mm / bank_f(h + H_HALF_DIAGONAL);
+        let b = rx_bracket(bank[h + H_FP_FIELD_LIST], bank[h + H_FP_FIELDS], r);
+        pp.fp_field = u32(b.x);
+        pp.fp_blend = b.y;
+    }
     return pp;
+}
+
+/// Whether the pupil's shape changes across the field.
+fn pupil_varies(pp: Pupil) -> bool {
+    return pp.cats_eye > 0.0 || pp.swirl != 0.0 || pp.fp_header != NO_ROW;
 }
 
 /// Shape and radial position of the pupil at `p`, the offset in pixels of the
@@ -1357,25 +1379,23 @@ fn pupil_profile(rho: f32, sign: f32, pp: Pupil) -> f32 {
     return w;
 }
 
-/// Integrates the pupil over a disc of radius `rs`: its area as a fraction
-/// of the circle and its mean profile on each side of the focus.
-fn normalised_pupil(pp_in: Pupil, rs: f32) -> Pupil {
+/// Sample `i` of `PUPIL_SAMPLES` of the pupil's integral over a disc of
+/// radius `rs`: its shape, and its profile on the far and near side of the
+/// focus.
+fn pupil_sample(i: u32, rs: f32, pp: Pupil) -> vec3<f32> {
+    let r = sqrt((f32(i) + 0.5) / f32(PUPIL_SAMPLES));
+    let angle = f32(i) * GOLDEN_ANGLE;
+    let s = pupil_shape(vec2(cos(angle), sin(angle)) * (r * rs), rs, pp);
+    return s.x * vec3(1.0, pupil_profile(s.y, 1.0, pp), pupil_profile(s.y, -1.0, pp));
+}
+
+/// `pp` normalised by its integral, the sum of its samples: its area as a
+/// fraction of the circle and its mean profile on each side of the focus.
+fn normalised_pupil(pp_in: Pupil, sum: vec3<f32>) -> Pupil {
     var pp = pp_in;
-    if !pp.shaped { return pp; }
-    var area = 0.0;
-    var far = 0.0;
-    var near = 0.0;
-    for (var i = 0u; i < PUPIL_SAMPLES; i++) {
-        let r = sqrt((f32(i) + 0.5) / f32(PUPIL_SAMPLES));
-        let angle = f32(i) * GOLDEN_ANGLE;
-        let s = pupil_shape(vec2(cos(angle), sin(angle)) * (r * rs), rs, pp);
-        area += s.x;
-        far += s.x * pupil_profile(s.y, 1.0, pp);
-        near += s.x * pupil_profile(s.y, -1.0, pp);
-    }
-    pp.area = max(area / f32(PUPIL_SAMPLES), 1.0e-3);
-    pp.mean_far = far / max(area, 1.0e-6);
-    pp.mean_near = near / max(area, 1.0e-6);
+    pp.area = max(sum.x / f32(PUPIL_SAMPLES), 1.0e-3);
+    pp.mean_far = sum.y / max(sum.x, 1.0e-6);
+    pp.mean_near = sum.z / max(sum.x, 1.0e-6);
     return pp;
 }
 
@@ -1384,6 +1404,13 @@ fn normalised_pupil(pp_in: Pupil, rs: f32) -> Pupil {
 fn interleaved_noise(p: vec2<f32>) -> f32 {
     return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
 }
+
+// The gather's workgroup covers one tile of the image at half resolution.
+const GATHER_GROUP: u32 = TILE / 2u;
+// Each thread's share of the pupil's integral at the tile's four corners (the
+// first alone where the pupil is the same everywhere), and the integrals.
+var<workgroup> pupil_parts: array<array<vec3<f32>, 4>, 64>;
+var<workgroup> pupil_sums: array<vec3<f32>, 4>;
 
 /// Scatter-as-gather. Every source texel spreads its radiance over a disc of
 /// its own circle of confusion, shaped by the pupil function; each
@@ -1396,40 +1423,97 @@ fn interleaved_noise(p: vec2<f32>) -> f32 {
 /// and blend by the seam weight. With longitudinal chromatic aberration each
 /// colour channel gathers with its own circle (a "lane" per seam
 /// configuration and channel).
-@compute @workgroup_size(8, 8)
-fn cs_gather(@builtin(global_invocation_id) id: vec3<u32>) {
+///
+/// A workgroup is one tile, so its pixels share the search radius and split
+/// the pupil's integral between them: at the tile's corners, interpolated
+/// inside it, where the shape changes across the field. Only elements limited
+/// to a region can change it within a tile; then each pixel integrates its
+/// own.
+@compute @workgroup_size(GATHER_GROUP, GATHER_GROUP)
+fn cs_gather(
+    @builtin(global_invocation_id) id: vec3<u32>,
+    @builtin(workgroup_id) wg: vec3<u32>,
+    @builtin(local_invocation_index) lid: u32,
+) {
     let half_size = textureDimensions(half_color);
-    if any(id.xy >= half_size) { return; }
-    mask_aspect = f32(half_size.x) / f32(half_size.y);
+    let extent = vec2<f32>(half_size);
+    mask_aspect = extent.x / extent.y;
     let tiles = ceil_div(half_size * 2u, TILE);
-    let tile = tile_dilated[min(id.y * 2u / TILE, tiles.y - 1u) * tiles.x + min(id.x * 2u / TILE, tiles.x - 1u)];
-    let center = textureLoad(half_color, id.xy, 0).rgb;
+    let tile = tile_dilated[wg.y * tiles.x + wg.x];
+    let uv = (vec2<f32>(id.xy) + 0.5) / extent;
     var radius = tile.x * 0.5;
-    if radius < 0.25 {
+    var pp: Pupil;
+    // A channel's circle differs from green's by the circle of its focus
+    // shift: dc = A f dD / (s1 - f), in half-resolution diameters.
+    var ca_half = vec3(0.0);
+    var chromatic = false;
+    var varies = false;
+    if radius > 0.0 {
+        pp = resolve_pupil(uv, extent);
+        varies = pupil_varies(pp);
+        chromatic = any(abs(pp.shifts) > vec3(1.0e-4));
+        if chromatic {
+            let focal_m = resolved.focal_length_mm * 1.0e-3;
+            let per_dioptre = focal_m / resolved.f_number * focal_m / (resolved.sensor_width_mm * 1.0e-3)
+                * f32(half_size.x * 2u) / resolved.overscan / max(1.0 - focal_m / resolved.focus_distance_m, 0.05);
+            ca_half = pp.shifts * (0.5 * per_dioptre);
+            radius += 0.5 * max(abs(ca_half.x), max(abs(ca_half.y), abs(ca_half.z)));
+        }
+    }
+    let pupil_radius = max(radius, 2.0);
+    let shared_pupil = pp.shaped && !pp.regional;
+    var part: array<vec3<f32>, 4>;
+    if shared_pupil {
+        for (var corner = 0u; corner < select(1u, 4u, varies); corner++) {
+            let at = vec2<f32>((wg.xy + vec2(corner & 1u, corner >> 1u)) * GATHER_GROUP) / extent;
+            let there = pupil_at(pp, at, extent);
+            for (var i = lid; i < PUPIL_SAMPLES; i += GATHER_GROUP * GATHER_GROUP) {
+                part[corner] += pupil_sample(i, pupil_radius, there);
+            }
+        }
+    }
+    pupil_parts[lid] = part;
+    workgroupBarrier();
+    if lid == 0u {
+        var sum: array<vec3<f32>, 4>;
+        for (var i = 0u; i < GATHER_GROUP * GATHER_GROUP; i++) {
+            for (var corner = 0u; corner < 4u; corner++) {
+                sum[corner] += pupil_parts[i][corner];
+            }
+        }
+        pupil_sums = sum;
+    }
+    workgroupBarrier();
+
+    if any(id.xy >= half_size) { return; }
+    let center = textureLoad(half_color, id.xy, 0).rgb;
+    if radius <= 0.0 {
+        // Everything that reaches the tile is in focus.
         textureStore(far_out, id.xy, vec4(center, 1.0));
         textureStore(near_out, id.xy, vec4(0.0));
         return;
+    }
+    if shared_pupil {
+        var sum = pupil_sums[0];
+        if varies {
+            let f = (vec2<f32>(id.xy - wg.xy * GATHER_GROUP) + 0.5) / f32(GATHER_GROUP);
+            sum = mix(mix(pupil_sums[0], pupil_sums[1], f.x), mix(pupil_sums[2], pupil_sums[3], f.x), f.y);
+        }
+        pp = normalised_pupil(pp, sum);
+    } else if pp.shaped {
+        var sum = vec3(0.0);
+        for (var i = 0u; i < PUPIL_SAMPLES; i++) {
+            sum += pupil_sample(i, pupil_radius, pp);
+        }
+        pp = normalised_pupil(pp, sum);
     }
     let own = textureLoad(half_coc, id.xy, 0);
     let seams = select(1u, 2u, own.z > 0.0);
     let gather_near = tile.z < -NEAR_COC;
 
-    let uv = (vec2<f32>(id.xy) + 0.5) / vec2<f32>(half_size);
-    var pp = resolve_pupil(uv, vec2<f32>(half_size));
-    // A channel's circle differs from green's by the circle of its focus
-    // shift: dc = A f dD / (s1 - f), in half-resolution diameters.
-    let focal_m = resolved.focal_length_mm * 1.0e-3;
-    let per_dioptre = focal_m / resolved.f_number * focal_m / (resolved.sensor_width_mm * 1.0e-3)
-        * f32(half_size.x * 2u) / resolved.overscan / max(1.0 - focal_m / resolved.focus_distance_m, 0.05);
-    let chromatic = any(abs(pp.shifts) > vec3(1.0e-4));
     let colors = select(1u, 3u, chromatic);
     let lanes = seams * colors;
-    let ca_half = pp.shifts * (0.5 * per_dioptre);
     let max_half = 0.5 * resolved.max_coc_px;
-    if chromatic {
-        radius += 0.5 * max(abs(ca_half.x), max(abs(ca_half.y), abs(ca_half.z)));
-    }
-    pp = normalised_pupil(pp, max(radius, 2.0));
 
     let max_taps = select(24u, 56u, resolved.quality != 0u);
     let taps = clamp(u32(ceil(f32(max_taps) * min(radius / 8.0, 1.0))), 8u, max_taps);
@@ -2213,7 +2297,7 @@ fn sensor_weights(lambda: f32) -> vec3<f32> {
 /// their own full-resolution value; blurred ones take the far layer, which
 /// is the backdrop behind any foreground blur.
 fn shade(c: vec3<f32>, k: vec4<f32>, far: vec4<f32>, near: vec4<f32>) -> vec3<f32> {
-    let blur = mix(smoothstep(0.5, 1.5, abs(k.x)), smoothstep(0.5, 1.5, abs(k.y)), k.z);
+    let blur = mix(smoothstep(NEAR_COC, 1.5, abs(k.x)), smoothstep(NEAR_COC, 1.5, abs(k.y)), k.z);
     let backdrop = select(c, far.rgb / far.a, far.a > 0.05);
     var rgb = mix(c, backdrop, blur);
     rgb = rgb * (1.0 - near.a) + near.rgb;
