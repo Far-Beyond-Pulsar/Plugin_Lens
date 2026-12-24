@@ -8,6 +8,10 @@ license = "MPL-2.0"
 [dependencies]
 helio-light-api = { workspace = true }
 helio-lens-api = { workspace = true }
+# What the lights' rays meet where the frame draws no shadow maps, and the
+# cut-outs' alpha.
+helio-mesh-api = { workspace = true }
+helio-mats = { workspace = true }
 helio-frame-api = { workspace = true }
 helio-portal-api = { workspace = true }
 helio-feature-api = { workspace = true }

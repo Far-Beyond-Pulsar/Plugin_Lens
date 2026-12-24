@@ -41,7 +41,8 @@ integration tests (`tests/`) link the root, as a game does.
 - **Requires**: nothing. A project enables or disables the plugin in its
   `Pulsar.toml` (`[plugins]`); disabled, the kind is absent and the frame
   draws without it.
-- **Reads other kinds through**: `helio-light-api` (lights).
+- **Reads other kinds through**: `helio-light-api` (lights), `helio-mesh-api` (the meshes'
+  rays, which say what light reaches the lens where the frame draws no shadow maps).
 - **Its standalone hosts also compose**: `helio-pass-gi` (gi); `helio-light-api, helio-light-host` (lights); `helio-mats` (materials); `helio-mesh-api, helio-mesh-host, helio-pass-forward-lit` (meshes); `helio-pass-post-volumes` (post); `helio-pass-sky` (sky) (demos and GPU tests
   draw a whole scene; the plugin itself does not depend on these).
 

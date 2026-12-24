@@ -27,9 +27,15 @@ impl Feature for LensFlareFeature {
                 |build| {
                     let (iw, ih) = build.env.internal_size();
                     let input = color::current(build.env);
-                    let pass = LensFlarePass::new_hdr(build.env.device, iw, ih)
-                        .with_color_input(input)
-                        .with_color_alias(color::alias(build.env));
+                    let traced = helio_light_api::shadows_traced(build.env);
+                    let (device, queue) = (build.env.device, build.env.queue);
+                    let pass = if traced {
+                        LensFlarePass::traced(device, queue, iw, ih)
+                    } else {
+                        LensFlarePass::new_hdr(device, iw, ih)
+                    }
+                    .with_color_input(input)
+                    .with_color_alias(color::alias(build.env));
                     build.graph.add_pass(Box::new(pass));
                     // The flare's response is the frame's glare: the tone
                     // map composites it with the scene's exposure.

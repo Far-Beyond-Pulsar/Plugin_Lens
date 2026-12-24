@@ -6,7 +6,9 @@ pub mod feature;
 pub use feature::LensFlareFeature;
 
 use helio_core::graph::ResourceBuilder;
+use helio_core::shader::ShaderSnippet;
 use helio_core::{CommandRecorder, PassContext, RenderPass, ResourceKey, Result as HelioResult};
+use helio_mesh_api::{OccluderAlpha, RayOccluders};
 use helio_pass_lens::{ResolvedLens, RESOLVED_KEY};
 use wgpu::util::DeviceExt;
 
@@ -82,6 +84,9 @@ pub struct OpticsInputs<'a> {
     pub aperture_mask: Option<&'a wgpu::TextureView>,
     pub shadow_matrices: Option<&'a wgpu::Buffer>,
     pub shadow_atlas: Option<&'a wgpu::TextureView>,
+    /// What the lights' rays meet, for a pass that traces them
+    /// ([`LensFlarePass::traced`]), which needs it: `RayOccluders::bind_group`.
+    pub occluders: Option<&'a wgpu::BindGroup>,
     pub dirt: Option<&'a wgpu::TextureView>,
     /// The camera's optics: the lens pass's `ResolvedLens`.
     pub lens: Option<&'a wgpu::Buffer>,
@@ -131,6 +136,9 @@ pub struct LensFlarePass {
     /// constructor has no queue).
     dirt_upload: Option<wgpu::Buffer>,
     dirt_sampler: wgpu::Sampler,
+    /// What the lights' rays meet, where they say what reaches the lens
+    /// ([`Self::traced`]); without, the shadow maps do.
+    occluders: Option<Box<RayOccluders>>,
     shadow_sampler: wgpu::Sampler,
     fallback_camera: wgpu::Buffer,
     fallback_lights: wgpu::Buffer,
@@ -149,6 +157,51 @@ pub struct LensFlarePass {
     )>,
 }
 
+/// The bind group of what the lights' rays meet.
+const OCCLUDERS_GROUP: u32 = 2;
+
+/// `shadow_visibility` from the shadow maps, and by rays.
+const MAPS_SNIPPET: ShaderSnippet =
+    helio_core::wgsl_snippet!("//!use lens_light_reach", "../shaders/lens_reach_maps.wgsl");
+const RAYS_SNIPPET: ShaderSnippet =
+    helio_core::wgsl_snippet!("//!use lens_light_reach", "../shaders/lens_reach_rays.wgsl");
+
+/// The response shader's snippets, its lights cut by the shadow maps.
+pub fn response_snippets() -> [ShaderSnippet; 5] {
+    [
+        helio_light_api::LIGHT_LIST_SNIPPET,
+        helio_lens_api::FLARE_SNIPPET,
+        helio_light_api::SHADOW_ATLAS_SNIPPET,
+        helio_light_api::SHADOW_LOOKUP_SNIPPET,
+        MAPS_SNIPPET,
+    ]
+}
+
+/// The response shader with its lights traced
+/// ([`traced_response_snippets`]), declaring what the rays meet, on a device
+/// whose material textures are bound as `binding`.
+pub fn traced_response_source(binding: helio_mats::MaterialBindingConfig) -> String {
+    format!(
+        "enable wgpu_ray_query;\n{}//!use light_rays\n{}\n{}",
+        helio_mats::vg_alpha::module_header(binding),
+        RayOccluders::bindings_wgsl(binding, OccluderAlpha::OwnTable, OCCLUDERS_GROUP),
+        include_str!("../shaders/lens_response.wgsl"),
+    )
+}
+
+/// The snippets of [`traced_response_source`].
+pub fn traced_response_snippets() -> Vec<ShaderSnippet> {
+    let mut snippets = helio_mesh_api::RAY_OCCLUDER_SNIPPETS.to_vec();
+    snippets.extend([
+        helio_light_api::LIGHT_LIST_SNIPPET,
+        helio_lens_api::FLARE_SNIPPET,
+        helio_frame_api::rays::stream::SNIPPET,
+        helio_light_api::LIGHT_RAY_SNIPPET,
+        RAYS_SNIPPET,
+    ]);
+    snippets
+}
+
 impl LensFlarePass {
     /// Compatibility constructor: lights, queue and display format are unused.
     pub fn new(
@@ -162,7 +215,30 @@ impl LensFlarePass {
         Self::new_hdr(device, width, height)
     }
 
+    /// A light reaches the lens past the shadow maps the frame publishes.
     pub fn new_hdr(device: &wgpu::Device, width: u32, height: u32) -> Self {
+        Self::build(device, width, height, None)
+    }
+
+    /// A light reaches the lens past the frame's meshes, by rays, for a graph
+    /// that draws no shadow maps (`helio_light_api::shadows_traced`). The device
+    /// has ray queries.
+    pub fn traced(device: &wgpu::Device, queue: &wgpu::Queue, width: u32, height: u32) -> Self {
+        let occluders = RayOccluders::new(
+            device,
+            queue,
+            wgpu::ShaderStages::COMPUTE,
+            OccluderAlpha::OwnTable,
+        );
+        Self::build(device, width, height, Some(Box::new(occluders)))
+    }
+
+    fn build(
+        device: &wgpu::Device,
+        width: u32,
+        height: u32,
+        occluders: Option<Box<RayOccluders>>,
+    ) -> Self {
         let compute = wgpu::ShaderStages::COMPUTE;
         let uniform = wgpu::BindGroupLayoutEntry {
             binding: 0,
@@ -238,16 +314,35 @@ impl LensFlarePass {
             },
             count: None,
         };
-        let optics_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("Lens optics layout"),
-            entries: &[
-                storage(0, true),
-                storage(1, true),
-                texture(
-                    2,
-                    wgpu::TextureSampleType::Depth,
-                    wgpu::TextureViewDimension::D2,
-                ),
+        let mut optics_entries = vec![
+            storage(0, true),
+            storage(1, true),
+            texture(
+                2,
+                wgpu::TextureSampleType::Depth,
+                wgpu::TextureViewDimension::D2,
+            ),
+            storage(6, false),
+            texture(
+                7,
+                wgpu::TextureSampleType::Float { filterable: true },
+                wgpu::TextureViewDimension::D2,
+            ),
+            wgpu::BindGroupLayoutEntry {
+                binding: 8,
+                visibility: compute,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                count: None,
+            },
+            storage(9, true),
+            texture(
+                10,
+                wgpu::TextureSampleType::Uint,
+                wgpu::TextureViewDimension::D2,
+            ),
+        ];
+        if occluders.is_none() {
+            optics_entries.extend([
                 storage(3, true),
                 texture(
                     4,
@@ -260,25 +355,11 @@ impl LensFlarePass {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
                     count: None,
                 },
-                storage(6, false),
-                texture(
-                    7,
-                    wgpu::TextureSampleType::Float { filterable: true },
-                    wgpu::TextureViewDimension::D2,
-                ),
-                wgpu::BindGroupLayoutEntry {
-                    binding: 8,
-                    visibility: compute,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
-                storage(9, true),
-                texture(
-                    10,
-                    wgpu::TextureSampleType::Uint,
-                    wgpu::TextureViewDimension::D2,
-                ),
-            ],
+            ]);
+        }
+        let optics_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("Lens optics layout"),
+            entries: &optics_entries,
         });
         let temporal_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("Lens temporal layout"),
@@ -312,17 +393,21 @@ impl LensFlarePass {
                 },
             ],
         });
-        let shader = helio_core::shader::module_with(
-            device,
-            "Physical lens response",
-            helio_core::include_wgsl!("../shaders/lens_response.wgsl"),
-            &[
-                helio_light_api::LIGHT_LIST_SNIPPET,
-                helio_lens_api::FLARE_SNIPPET,
-                helio_light_api::SHADOW_ATLAS_SNIPPET,
-                helio_light_api::SHADOW_LOOKUP_SNIPPET,
-            ],
-        );
+        let label = "Physical lens response";
+        let shader = match &occluders {
+            None => helio_core::shader::module_with(
+                device,
+                label,
+                helio_core::include_wgsl!("../shaders/lens_response.wgsl"),
+                &response_snippets(),
+            ),
+            Some(_) => helio_core::shader::module_with(
+                device,
+                label,
+                &traced_response_source(helio_mats::MaterialBindingConfig::for_device(device)),
+                &traced_response_snippets(),
+            ),
+        };
         let pipeline = |entry, layouts: &[Option<&wgpu::BindGroupLayout>]| {
             let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some(entry),
@@ -388,7 +473,17 @@ impl LensFlarePass {
             control: pipeline("cs_control", &[Some(&control_layout)]),
             extract: pipeline("cs_extract", &[Some(&image_layout), Some(&optics_layout)]),
             downsample: pipeline("cs_downsample", &[Some(&image_layout)]),
-            sources_pipeline: pipeline("cs_sources", &[Some(&image_layout), Some(&optics_layout)]),
+            sources_pipeline: match &occluders {
+                None => pipeline("cs_sources", &[Some(&image_layout), Some(&optics_layout)]),
+                Some(rays) => pipeline(
+                    "cs_sources",
+                    &[
+                        Some(&image_layout),
+                        Some(&optics_layout),
+                        Some(rays.layout()),
+                    ],
+                ),
+            },
             response: pipeline("cs_response", &[Some(&image_layout), Some(&optics_layout)]),
             temporal: pipeline(
                 "cs_temporal",
@@ -423,6 +518,7 @@ impl LensFlarePass {
             dirt: dirt_texture.create_view(&Default::default()),
             dirt_texture,
             dirt_upload: Some(dirt_upload),
+            occluders,
             dirt_sampler: device.create_sampler(&wgpu::SamplerDescriptor {
                 label: Some("Lens dirt sampler"),
                 mag_filter: wgpu::FilterMode::Linear,
@@ -642,22 +738,42 @@ impl LensFlarePass {
                 ));
             }
             steps.push(images(&self.bright.view, &self.output.view));
-            let optics_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("Lens optics bindings"),
-                layout: &self.optics_layout,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: camera.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: lights.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: wgpu::BindingResource::TextureView(depth),
-                    },
+            let mut optics_entries = vec![
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: camera.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: lights.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(depth),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 6,
+                    resource: self.sources.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 7,
+                    resource: wgpu::BindingResource::TextureView(dirt),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 8,
+                    resource: wgpu::BindingResource::Sampler(&self.dirt_sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 9,
+                    resource: lens.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 10,
+                    resource: wgpu::BindingResource::TextureView(aperture),
+                },
+            ];
+            if self.occluders.is_none() {
+                optics_entries.extend([
                     wgpu::BindGroupEntry {
                         binding: 3,
                         resource: matrices.as_entire_binding(),
@@ -670,27 +786,12 @@ impl LensFlarePass {
                         binding: 5,
                         resource: wgpu::BindingResource::Sampler(&self.shadow_sampler),
                     },
-                    wgpu::BindGroupEntry {
-                        binding: 6,
-                        resource: self.sources.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 7,
-                        resource: wgpu::BindingResource::TextureView(dirt),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 8,
-                        resource: wgpu::BindingResource::Sampler(&self.dirt_sampler),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 9,
-                        resource: lens.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 10,
-                        resource: wgpu::BindingResource::TextureView(aperture),
-                    },
-                ],
+                ]);
+            }
+            let optics_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("Lens optics bindings"),
+                layout: &self.optics_layout,
+                entries: &optics_entries,
             });
             let temporal_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("Lens temporal bindings"),
@@ -741,6 +842,9 @@ impl LensFlarePass {
             pass.set_pipeline(&self.sources_pipeline);
             pass.set_bind_group(0, &steps[response_step], &[]);
             pass.set_bind_group(1, optics_group, &[]);
+            if let Some(occluders) = optics.occluders {
+                pass.set_bind_group(OCCLUDERS_GROUP, occluders, &[]);
+            }
             pass.dispatch_workgroups(1, 1, 1);
         }
         // Every dispatch is GPU-sized: zero groups when the lens is off.
@@ -894,13 +998,17 @@ impl RenderPass for LensFlarePass {
         demands: &mut helio_core::FrameDemands,
     ) {
         // A live lens occludes its flare through the maps.
-        if self.quiet_frames <= QUIET_FRAMES {
+        if self.quiet_frames <= QUIET_FRAMES && self.occluders.is_none() {
             demands.demand(helio_light_api::SUN_SHADOW_MAPS);
         }
     }
 
     fn scene_buffers(&self) -> &'static [&'static str] {
-        &[helio_light_api::LIGHT_LIST, "camera_lenses"]
+        const SCENE_BUFFERS: &[&str] = &[helio_light_api::LIGHT_LIST, "camera_lenses"];
+        if self.occluders.is_none() {
+            return SCENE_BUFFERS;
+        }
+        helio_frame_api::static_names(&[SCENE_BUFFERS, &RayOccluders::SCENE_BUFFERS].concat())
     }
 
     fn name(&self) -> &'static str {
@@ -916,8 +1024,12 @@ impl RenderPass for LensFlarePass {
             builder.read(alias);
         }
         // Analytic light sources: current-frame shadows for lens visibility (optional when shadow atlas is omitted).
-        builder.read_optional(helio_light_api::SHADOW_ATLAS);
-        builder.read_optional(helio_light_api::SHADOW_MATRICES);
+        if self.occluders.is_some() {
+            RayOccluders::declare(builder);
+        } else {
+            builder.read_optional(helio_light_api::SHADOW_ATLAS);
+            builder.read_optional(helio_light_api::SHADOW_MATRICES);
+        }
         builder.read(DIRT_KEY);
         builder.read(RESOLVED_KEY);
         builder.read_optional(helio_portal_api::PORTAL_MASK);
@@ -964,7 +1076,9 @@ impl RenderPass for LensFlarePass {
         let settings = ctx
             .registry
             .get(ResourceKey::new(helio_lens_api::FLARE_SETTINGS));
+        let occluders = self.occluders.as_ref().map(|rays| rays.bind_group(ctx));
         let optics = OpticsInputs {
+            occluders: occluders.as_ref(),
             camera: Some(ctx.camera),
             lights: ctx
                 .scene_buffers
