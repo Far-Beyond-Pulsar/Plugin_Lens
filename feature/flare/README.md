@@ -8,7 +8,7 @@ radiance, and anything occluded or attenuated by media produces less.
 
 Lens flare does not need fog. God rays do, and they are not made here: shafts
 come from `helio-pass-volumetric-fog` integrating scattered light through a
-participating medium, composited by `FogCompositePass`. See
+participating medium, composited by Helio's `MediaCompositePass`. See
 `docs/physical-light-effects-audit.md` in Pulsar-Native for the full rationale.
 
 ## Where the settings live
@@ -88,8 +88,8 @@ energy than a real multi-coated lens would scatter.
 ## Graph contract
 
 ```text
-FogCompositePass -> Transparent -> TSR/FXAA -> LensPass -> LensFlarePass -> PostProcessPass
-                                   (tsr_color | fxaa_color | fogged_hdr)
+MediaCompositePass -> Transparent -> TSR/FXAA -> LensPass -> LensFlarePass -> PostProcessPass
+                                     (the frame's scene colour)
 ```
 
 - Reads `lens_flare_settings` (96 bytes, UNIFORM, published by the lens pass),

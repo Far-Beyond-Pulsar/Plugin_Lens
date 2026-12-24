@@ -559,12 +559,12 @@ one workgroup and a copy, with no CPU readback.
 ## Graph contract
 
 ```text
-FogCompositePass -> Transparent -> TSR/FXAA -> LensPass -> LensFlarePass -> PostProcessPass
-                                   (tsr_color | fxaa_color | fogged_hdr)
+MediaCompositePass -> Transparent -> TSR/FXAA -> LensPass -> LensFlarePass -> PostProcessPass
+                                     (the frame's scene colour)
 ```
 
-- Reads the configured HDR input (`with_color_input`; default `fogged_hdr`,
-  falling back to `pre_aa`) and the scene depth. Depth may be at internal
+- Reads the configured HDR input (`with_color_input`; the feature
+  passes the frame's scene colour) and the scene depth. Depth may be at internal
   resolution while colour is at output resolution after TSR upscaling.
 - Writes `lens_color`: Rgba16Float, scene-linear, the size of its input.
   `LensFlarePass` and `PostProcessPass` read it.
