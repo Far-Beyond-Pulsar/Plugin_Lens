@@ -203,7 +203,9 @@ fn a_disabled_plugin_has_no_nodes_and_a_graph_naming_them_says_so() {
         section.nodes.retain(|n| !ours(n));
     }
     for (i, (kind, _, _)) in NODES.iter().enumerate() {
-        asset.nodes.push(NodeInstance::new(format!("plugin_node_{i}"), *kind));
+        asset
+            .nodes
+            .push(NodeInstance::new(format!("plugin_node_{i}"), *kind));
     }
 
     pulsar_plugins::activate(&pulsar_plugins::resolve(
