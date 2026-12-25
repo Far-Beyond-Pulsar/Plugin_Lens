@@ -198,9 +198,13 @@ const DEFAULT_MAX_COC_PX: f32 = 32.0;
 const NO_ROW: u32 = 0xffffffffu;
 const MAX_ELEMENTS: u32 = 32u;
 const TILE: u32 = 16u;
-// Circles up to this wide (pixels) are in focus: the composite keeps the
-// pixel's own value, and none joins the near field.
-const NEAR_COC: f32 = 0.5;
+// Circles up to this wide (pixels) are in focus: a circle no wider than a
+// pixel keeps its light in that pixel, so the composite keeps the pixel's own
+// value and none joins the near field.
+const SHARP_COC: f32 = 1.0;
+// From this width on the image is the blurred layers alone, whose texels are
+// this wide.
+const LAYER_TEXEL: f32 = 2.0;
 
 const FOCUS_AUTO_POINT: u32 = 1u;
 
@@ -947,7 +951,7 @@ fn limited(coc: f32, extra: f32) -> f32 {
         // Extra defocus adds in quadrature; a pixel otherwise in focus blurs
         // in the far direction.
         let magnitude = sqrt(coc * coc + extra * extra);
-        combined = select(magnitude, -magnitude, coc < -NEAR_COC);
+        combined = select(magnitude, -magnitude, coc < -SHARP_COC);
     }
     return clamp(combined, -resolved.max_coc_px, resolved.max_coc_px);
 }
@@ -1051,7 +1055,7 @@ fn cs_dilate(@builtin(global_invocation_id) id: vec3<u32>) {
             // Nearest pixel distance between the two tiles.
             let gap = max(f32(max(abs(du), abs(dv))) * f32(TILE) - f32(TILE - 1u), 0.0);
             let source_radius = raw.x * 0.5;
-            if raw.x > NEAR_COC && gap <= source_radius {
+            if raw.x > SHARP_COC && gap <= source_radius {
                 radius = max(radius, source_radius + 1.0);
                 seam = max(seam, raw.y);
                 lowest = min(lowest, raw.z);
@@ -1086,12 +1090,12 @@ fn cs_prefilter(@builtin(global_invocation_id) id: vec3<u32>) {
         if cocs[k].x < cocs[nearest].x { nearest = k; }
         if cocs[k].x > cocs[farthest].x { farthest = k; }
     }
-    let near_class = cocs[nearest].x < -NEAR_COC;
+    let near_class = cocs[nearest].x < -SHARP_COC;
     let representative = select(farthest, nearest, near_class);
     var sum = vec3(0.0);
     var count = 0.0;
     for (var k = 0u; k < 4u; k++) {
-        if (cocs[k].x < -NEAR_COC) == near_class {
+        if (cocs[k].x < -SHARP_COC) == near_class {
             sum += colors[k];
             count += 1.0;
         }
@@ -1509,7 +1513,7 @@ fn cs_gather(
     }
     let own = textureLoad(half_coc, id.xy, 0);
     let seams = select(1u, 2u, own.z > 0.0);
-    let gather_near = tile.z < -NEAR_COC;
+    let gather_near = tile.z < -SHARP_COC;
 
     let colors = select(1u, 3u, chromatic);
     let lanes = seams * colors;
@@ -1553,7 +1557,7 @@ fn cs_gather(
                 masked = color * vec3(f32(channel == 0u), f32(channel == 1u), f32(channel == 2u));
             }
             let source_radius = 0.5 * abs(coc);
-            let far_class = coc > -NEAR_COC;
+            let far_class = coc > -SHARP_COC / LAYER_TEXEL;
             if far_class {
                 fill_sum[lane] += masked;
                 fill_count[lane] += 1.0;
@@ -2297,7 +2301,7 @@ fn sensor_weights(lambda: f32) -> vec3<f32> {
 /// their own full-resolution value; blurred ones take the far layer, which
 /// is the backdrop behind any foreground blur.
 fn shade(c: vec3<f32>, k: vec4<f32>, far: vec4<f32>, near: vec4<f32>) -> vec3<f32> {
-    let blur = mix(smoothstep(NEAR_COC, 1.5, abs(k.x)), smoothstep(NEAR_COC, 1.5, abs(k.y)), k.z);
+    let blur = mix(smoothstep(SHARP_COC, LAYER_TEXEL, abs(k.x)), smoothstep(SHARP_COC, LAYER_TEXEL, abs(k.y)), k.z);
     let backdrop = select(c, far.rgb / far.a, far.a > 0.05);
     var rgb = mix(c, backdrop, blur);
     rgb = rgb * (1.0 - near.a) + near.rgb;

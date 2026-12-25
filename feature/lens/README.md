@@ -545,7 +545,7 @@ The stages are timed as `Lens: focus` (2 and 3), `Lens: defocus` (4 and 5),
 3. `cs_tiles`, `cs_dilate`: 16x16 tile extents of the circles, widened by every
    circle that reaches the tile, bounding each pixel's gather radius,
    skipping the near field where there is none, and the whole gather where
-   every circle is at most half a pixel across (the composite keeps such pixels
+   every circle is at most a pixel across (the composite keeps such pixels
    as they are).
 4. `cs_prefilter`: half-resolution colour and circles; a block with a near-field
    pixel takes the near class.

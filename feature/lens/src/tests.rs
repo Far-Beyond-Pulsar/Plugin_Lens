@@ -583,6 +583,26 @@ fn thin_lens_circle_of_confusion_matches_the_formula() {
 }
 
 #[test]
+fn a_circle_no_wider_than_a_pixel_leaves_the_image_as_it_is() {
+    let mut rig = Rig::new();
+    let scene = Scene::new(Scene::checker, |_, _| 9.0);
+    let color = rig.color_view(&scene);
+    let sharp = rig.read_texture(&color);
+    let mut with_circle = |circle: f32| {
+        let mut lens = lens();
+        lens.focus_distance_m = 3.0;
+        lens.f_number = 1.0;
+        // The circle is inversely proportional to the f-number.
+        lens.f_number = expected_coc(&lens, 3.0, 9.0) / circle;
+        let frame = rig.record(&scene, Some(&[lens]), None);
+        assert!((frame.coc(SIZE / 2, SIZE / 2)[0] - circle).abs() < 0.05);
+        frame.output
+    };
+    assert!(with_circle(0.8) == sharp, "no light leaves the pixel");
+    assert!(with_circle(2.0) != sharp, "a wider circle blurs");
+}
+
+#[test]
 fn depth_rendered_below_image_resolution_keeps_foreground_focus() {
     let mut rig = Rig::new();
     // The depth buffer is a quarter-size texture; the foreground column's
