@@ -2,9 +2,9 @@
 //! lights.
 
 use helio_feature_api::{pass_node, Feature, FeatureRegistrar};
-use helio_frame_api::{color, FrameNode, Slot};
+use helio_frame_api::{FrameNode, Slot};
 
-use crate::LensFlarePass;
+use crate::{FlarePorts, LensFlarePass};
 
 /// Lens flares ([`crate`]).
 pub struct LensFlareFeature;
@@ -26,23 +26,20 @@ impl Feature for LensFlareFeature {
                 "Lens flares from the scene's bright lights.",
                 |build| {
                     let (iw, ih) = build.env.internal_size();
-                    let input = color::current(build.env);
                     let traced = helio_light_api::shadows_traced(build.env);
                     let (device, queue) = (build.env.device, build.env.queue);
                     let pass = if traced {
                         LensFlarePass::traced(device, queue, iw, ih)
                     } else {
                         LensFlarePass::new_hdr(device, iw, ih)
-                    }
-                    .with_color_input(input)
-                    .with_color_alias(color::alias(build.env));
+                    };
                     build.graph.add_pass(Box::new(pass));
-                    // The flare's response is the frame's glare: the tone
-                    // map composites it with the scene's exposure.
-                    color::publish_glare(build.env, crate::OUTPUT_KEY);
                     Ok(())
                 },
             )
+            // The flare's response is the frame's glare: the tone map
+            // composites it with the scene's exposure.
+            .with_ports::<FlarePorts>()
             .in_slot(Slot::Resolved, 10),
         );
     }

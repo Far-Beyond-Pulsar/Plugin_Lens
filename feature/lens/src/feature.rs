@@ -1,12 +1,11 @@
 //! The camera lens as a feature: its elements (water drops, iris shapes,
 //! user lenses) over the resolved scene colour, at the frame's resolved
-//! slot. It reads the colour chain's current colour and advances it to
-//! [`crate::LENS_COLOR`].
+//! slot. It reads the colour chain and writes the next link.
 
 use helio_feature_api::{pass_node, Feature, FeatureRegistrar};
-use helio_frame_api::{color, FrameNode, Slot};
+use helio_frame_api::{FrameNode, Slot};
 
-use crate::{LensLimits, LensPass, LensUser, LENS_COLOR};
+use crate::{LensLimits, LensPass, LensPorts, LensUser};
 
 /// The camera lens ([`crate`]).
 pub struct LensFeature;
@@ -28,8 +27,6 @@ impl Feature for LensFeature {
                 "Passes: Post",
                 "Lens elements: water drops, iris shapes and user lenses.",
                 |build| {
-                    let input = color::current(build.env);
-                    let alias = color::alias(build.env);
                     let user = build.env.setting::<LensUser>().map(|user| user.0);
                     let pass = LensPass::new_with_user(build.env.device, user)
                         .with_limits(
@@ -39,23 +36,12 @@ impl Feature for LensFeature {
                                 .copied()
                                 .unwrap_or_default(),
                         )
-                        .with_color_input(input)
-                        .with_color_alias(alias)
                         .with_bundled_resources();
-                    // Without a lens the image goes on as it came. The chain
-                    // names one image a colour may stand in for, so an input
-                    // that already stands in for another is copied.
-                    let pass = if alias.is_none() {
-                        color::advance_aliasing(build.env, LENS_COLOR, input);
-                        pass.with_input_handed_on()
-                    } else {
-                        color::advance(build.env, LENS_COLOR);
-                        pass
-                    };
                     build.graph.add_pass(Box::new(pass));
                     Ok(())
                 },
             )
+            .with_ports::<LensPorts>()
             .in_slot(Slot::Resolved, 0),
         );
     }

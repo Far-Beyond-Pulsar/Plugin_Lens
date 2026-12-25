@@ -14,10 +14,14 @@ pub mod scene_rows;
 
 pub use feature::LensFeature;
 
-use helio_core::graph::ResourceBuilder;
-use helio_core::{
-    CommandRecorder, PassContext, PrepareContext, RenderPass, ResourceKey, Result as HelioResult,
+use helio_core::graph::ports::{
+    Buffer, Contract, Io, Layers, Opt, Port, PortDecl, Ports, Texture, TextureType,
 };
+use helio_core::{
+    CommandRecorder, PassContext, PassIo, PortReads, PrepareContext, RenderPass,
+    Result as HelioResult,
+};
+use helio_frame_api::{color, gbuffer};
 
 mod components;
 pub use components::*;
@@ -35,19 +39,26 @@ pub use components::LensRow;
 pub use components::CAMERA_LENSES;
 pub use components::LENS_ELEMENTS;
 
-/// Scene-linear image after the lens, at the size of the pass's input.
-pub const LENS_COLOR: &str = "lens_color";
 pub const OUTPUT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
-/// Optional registry entry: a `D2Array` view of [`APERTURE_SHAPE_FORMAT`] iris
+/// A `D2Array` of layers, the host's or the bundled ones.
+const fn layered(name: &'static str, format: wgpu::TextureFormat) -> Contract<Texture> {
+    let mut ty = TextureType::internal(format);
+    ty.dim = wgpu::TextureViewDimension::D2Array;
+    ty.layers = Layers::Setting(name);
+    Contract::texture(name, ty)
+}
+
+/// Optional host input: a `D2Array` view of [`APERTURE_SHAPE_FORMAT`] iris
 /// shapes for `pupil::TEXTURE_LAYER`. Without it one white layer is bound.
-pub const APERTURE_SHAPES: &str = "lens_aperture_shapes";
+pub const APERTURE_SHAPES: Contract<Texture> =
+    layered("lens_aperture_shapes", APERTURE_SHAPE_FORMAT);
 /// Format of aperture shape textures: coverage in red.
 pub const APERTURE_SHAPE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
-/// Optional registry entry: a `D2Array` view of [`MASK_FORMAT`] layers for
+/// Optional host input: a `D2Array` view of [`MASK_FORMAT`] layers for
 /// `region_kind::MASK` regions and the normals of water drops, see
 /// [`mask_array`]. Without it one transparent black 1x1 layer is bound, so a
 /// mask region covers nothing.
-pub const MASKS: &str = "lens_masks";
+pub const MASKS: Contract<Texture> = layered("lens_masks", MASK_FORMAT);
 /// Format of mask textures: four channels, normals or coverage.
 pub const MASK_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
@@ -263,8 +274,8 @@ impl Bundled {
 #[derive(Default, Clone, Copy)]
 pub struct LensInputs<'a> {
     /// No row of `camera_lenses` enables a lens (`SceneBufferLiveness`, read
-    /// back when the rows change; live until known): the input is the output,
-    /// see [`LensPass::with_input_handed_on`].
+    /// back when the rows change; live until known): the image goes on
+    /// as it came.
     pub idle: bool,
     pub camera: Option<&'a wgpu::Buffer>,
     pub depth: Option<&'a wgpu::TextureView>,
@@ -443,19 +454,61 @@ fn entry(binding: u32, resource: wgpu::BindingResource<'_>) -> wgpu::BindGroupEn
 
 /// All persistent state is derived GPU machinery: the autofocus position and
 /// the resolved lens. No CPU copy of rows or settings.
+/// The pass's ports.
+#[derive(Clone, Copy)]
+pub struct LensPorts {
+    color: Port<Texture>,
+    output: Port<Texture>,
+    depth: Port<Texture>,
+    lenses: Port<Buffer>,
+    elements: Port<Buffer>,
+    prescriptions: Opt<Buffer>,
+    masks: Opt<Texture>,
+    shapes: Opt<Texture>,
+    overrides: Opt<Buffer>,
+    resolved: Port<Buffer>,
+    flare_settings: Port<Buffer>,
+}
+
+impl Ports for LensPorts {
+    fn declare(io: &mut Io) -> Self {
+        let color = io.read("pre_aa", color::SCENE_COLOR);
+        io.any_extent();
+        let output = io.publish("color", color::SCENE_COLOR_OUTPUT);
+        io.may_forward(color, output);
+        let depth = io.read("depth", gbuffer::DEPTH);
+        io.any_extent();
+        let lenses = io.scene(CAMERA_LENSES);
+        let elements = io.scene(LENS_ELEMENTS);
+        let prescriptions = io.host_maybe("prescriptions", PRESCRIPTIONS);
+        let masks = io.host_maybe("masks", MASKS);
+        io.any_extent();
+        let shapes = io.host_maybe("aperture_shapes", APERTURE_SHAPES);
+        io.any_extent();
+        Self {
+            color,
+            output,
+            depth,
+            lenses,
+            elements,
+            prescriptions,
+            masks,
+            shapes,
+            overrides: io.maybe("lens_overrides", helio_lens_api::LENS_OVERRIDES),
+            resolved: io.publish("resolved", RESOLVED),
+            flare_settings: io.publish("flare_settings", helio_lens_api::FLARE_SETTINGS),
+        }
+    }
+}
+
 pub struct LensPass {
+    decls: Vec<PortDecl>,
+    io: LensPorts,
     /// The host's limits over every lens.
     limits: LensLimits,
-    input_key: &'static str,
-    /// The image the input may be a view of (`helio_frame_api::color::alias`).
-    input_alias: Option<&'static str>,
     /// Whether any lens row is enabled, and so whether the lens stages have work.
     liveness: helio_core::SceneBufferLiveness,
     idle: bool,
-    /// See [`Self::with_input_handed_on`].
-    hands_input_on: bool,
-    /// The input this frame's idle lens published as its output.
-    handed_on: Option<wgpu::TextureView>,
     /// Frames since the targets were last written.
     idle_frames: u64,
     stages: [Stage; STAGES],
@@ -464,7 +517,7 @@ pub struct LensPass {
     args: wgpu::Buffer,
     /// Autofocus position, persistent between frames.
     state: wgpu::Buffer,
-    /// This frame's [`ResolvedLens`], published as [`RESOLVED_KEY`].
+    /// This frame's [`ResolvedLens`], published as [`RESOLVED`].
     resolved: wgpu::Buffer,
     /// Frame time in seconds, written in prepare().
     frame: wgpu::Buffer,
@@ -488,8 +541,8 @@ pub struct LensPass {
     /// Made at the input's size by the first frame with a lens, and dropped
     /// after [`helio_core::gpu_cache::KEEP_FRAMES`] frames without one.
     targets: Option<Targets>,
-    /// The bundled bank, masks and iris shapes, published as the registry
-    /// entries when the host asked for them ([`Self::with_bundled_resources`]).
+    /// The bundled bank, masks and iris shapes, used where the host gives
+    /// none, when it asked for them ([`Self::with_bundled_resources`]).
     bundled: Option<Bundled>,
     bindings: Option<Bindings>,
 }
@@ -701,14 +754,13 @@ impl LensPass {
             view_formats: &[],
             texture_binding_view_dimension: None,
         });
+        let (decls, io) = LensPorts::declared(Vec::new());
         Self {
+            decls,
+            io,
             limits: LensLimits::default(),
-            input_key: helio_frame_api::color::SCENE_COLOR,
-            input_alias: None,
             liveness: helio_core::SceneBufferLiveness::with_row_predicate(lens_row_is_enabled),
             idle: false,
-            hands_input_on: false,
-            handed_on: None,
             idle_frames: 0,
             stages,
             sampler: device.create_sampler(&wgpu::SamplerDescriptor {
@@ -827,8 +879,8 @@ impl LensPass {
         }
     }
 
-    /// Registers the bundled resources of [`crate::bundled`] as the pass's
-    /// optional registry entries: the example prescriptions
+    /// Uses the bundled resources of [`crate::bundled`] where the pass's host
+    /// inputs give none: the example prescriptions
     /// ([`PRESCRIPTIONS`], layers by [`BundledLens`]), a mask array with a
     /// water-drop layer ([`MASKS`]) and the iris shapes of
     /// [`BundledAperture`] ([`APERTURE_SHAPES`]). The lenses are traced on a
@@ -841,78 +893,27 @@ impl LensPass {
         self
     }
 
-    /// Select a resolved HDR texture, e.g. the TSR output. Configure before graph
-    /// construction.
-    pub fn with_color_input(mut self, key: &'static str) -> Self {
-        self.input_key = key;
-        self
-    }
-
-    /// The image the input may be a view of (`helio_frame_api::color::alias`):
-    /// read too, so it stays alive, and used when the input is not published.
-    pub fn with_color_alias(mut self, alias: Option<&'static str>) -> Self {
-        self.input_alias = alias;
-        self
-    }
-
-    /// Publish the input itself as [`LENS_COLOR`] while no lens is enabled,
-    /// instead of a copy of it: what the pass's node declares with
-    /// `helio_frame_api::color::advance_aliasing`.
-    pub fn with_input_handed_on(mut self) -> Self {
-        self.hands_input_on = true;
-        self
-    }
-
     /// The buffer holding this frame's [`ResolvedLens`].
     pub fn resolved_buffer(&self) -> &wgpu::Buffer {
         &self.resolved
     }
 
-    /// The output, or the input an idle lens handed on.
-    fn published_color(&self) -> Option<&wgpu::TextureView> {
-        self.handed_on
-            .as_ref()
-            .or(self.targets.as_ref().map(|targets| &targets.output))
-    }
-
-    fn clear(&self, cmds: &mut CommandRecorder<'_>) {
-        let Some(targets) = &self.targets else { return };
-        let attachments = [Some(wgpu::RenderPassColorAttachment {
-            view: &targets.output,
-            resolve_target: None,
-            depth_slice: None,
-            ops: wgpu::Operations {
-                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                store: wgpu::StoreOp::Store,
-            },
-        })];
-        // Fast clear: no stale image when the input vanishes.
-        let _pass = cmds.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("Lens clear"),
-            color_attachments: &attachments,
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
+    /// The image this frame's lens made; none without a lens.
+    fn made_color(&self) -> Option<&wgpu::TextureView> {
+        let targets = self.targets.as_ref().filter(|_| !self.idle)?;
+        Some(&targets.output)
     }
 
     fn record(
         &mut self,
         device: &wgpu::Device,
         cmds: &mut CommandRecorder<'_>,
-        input: Option<&wgpu::TextureView>,
+        input: &wgpu::TextureView,
         scene: LensInputs<'_>,
         scope: &mut Scope<'_>,
     ) {
-        self.handed_on = None;
-        let Some(input) = input else {
-            self.clear(cmds);
-            cmds.clear_buffer(&self.flare_settings, 0, None);
-            return;
-        };
-        let hand_on = scene.idle && self.hands_input_on;
-        if hand_on {
+        self.idle = scene.idle;
+        if scene.idle {
             self.idle_frames += 1;
             if self.idle_frames > helio_core::gpu_cache::KEEP_FRAMES && self.targets.is_some() {
                 self.targets = None;
@@ -1006,7 +1007,7 @@ impl LensPass {
             });
         }
         let bindings = self.bindings.as_mut().expect("made above");
-        if let (None, false, Some(t)) = (&bindings.stages, hand_on, &self.targets) {
+        if let (None, false, Some(t)) = (&bindings.stages, scene.idle, &self.targets) {
             let groups = [
                 (
                     COC,
@@ -1134,8 +1135,7 @@ impl LensPass {
             0,
             std::mem::size_of::<helio_lens_api::GpuLensFlare>() as u64,
         );
-        if hand_on {
-            self.handed_on = Some(input.clone());
+        if scene.idle {
             return;
         }
         // Every later dispatch is GPU-sized: zero groups while the view has no
@@ -1144,11 +1144,6 @@ impl LensPass {
         let stage = |cmds: &mut CommandRecorder<'_>, stage: usize| {
             self.dispatch(cmds, stage, &groups[stage - COC], stage as u64 - 1);
         };
-        if scene.idle {
-            // Each stage is a compute pass of its own, even an empty one.
-            stage(cmds, COMPOSITE);
-            return;
-        }
         for (name, stages) in [
             ("Lens: focus", COC..=DILATE),
             ("Lens: defocus", PREFILTER..=GATHER),
@@ -1196,36 +1191,17 @@ fn lens_row_is_enabled(row: &[u8]) -> bool {
 }
 
 impl RenderPass for LensPass {
-    fn scene_buffers(&self) -> &'static [&'static str] {
-        &["camera_lenses", "lens_elements"]
+    fn ports(&self) -> &[PortDecl] {
+        &self.decls
     }
 
     fn name(&self) -> &'static str {
         "Lens"
     }
-    fn writes(&self) -> &'static [&'static str] {
-        &[LENS_COLOR, RESOLVED_KEY, helio_lens_api::FLARE_SETTINGS]
-    }
-    fn declare_resources(&self, builder: &mut ResourceBuilder) {
-        builder.read(self.input_key);
-        if let Some(alias) = self.input_alias {
-            builder.read(alias);
-        }
-        // Manually owned resources: these declarations track the dependency,
-        // while publish routes the actual views without a second texture.
-        builder.write_buffer(LENS_COLOR);
-        builder.write_buffer(RESOLVED_KEY);
-        builder.write_buffer(helio_lens_api::FLARE_SETTINGS);
-        // The blended overrides of the volumes around the camera; the lens's
-        // own values without a publisher.
-        builder.read(helio_lens_api::LENS_OVERRIDES);
-    }
     fn prepare(&mut self, ctx: &PrepareContext) -> HelioResult<()> {
-        let rows = ctx
-            .scene_buffers
-            .get(helio_core::BufferKey::of("camera_lenses"));
-        self.liveness.update(ctx.device, ctx.queue, rows);
-        self.idle = !rows.is_some_and(|handle| self.liveness.maybe_live(handle));
+        let rows = ctx.rows(self.io.lenses);
+        self.liveness.update(ctx.device, ctx.queue, rows.as_ref());
+        self.idle = !rows.is_some_and(|handle| self.liveness.maybe_live(&handle));
         let frame = self.limits.frame(ctx.delta_time.max(0.0));
         ctx.queue
             .write_buffer(&self.frame, 0, bytemuck::cast_slice(&frame));
@@ -1234,79 +1210,41 @@ impl RenderPass for LensPass {
         }
         Ok(())
     }
-    fn publish_frame_inputs<'a>(
-        &self,
-        _camera: &helio_core::GpuCameraUniforms,
-        frame: &mut helio_core::ResourceRegistry<'a>,
-    ) {
-        let Some(bundled) = &self.bundled else { return };
-        // SAFETY: the resources are owned by this pass, which the graph keeps
-        // alive for longer than the per-frame registry (as `publish` does for
-        // `lens_resolved`).
-        if let Some(bank) = &bundled.bank {
-            let buffer: &'a wgpu::Buffer = unsafe { std::mem::transmute(bank.buffer()) };
-            frame.write(ResourceKey::new(PRESCRIPTIONS), buffer, self.name());
+    fn publish(&self, ports: &mut PassIo<'_>) {
+        // Without a lens the image goes on as it came.
+        match self.made_color() {
+            Some(color) => ports.publish_view(self.io.output, color),
+            None => ports.forward(self.io.output, self.io.color),
         }
-        if let Some(masks) = &bundled.masks {
-            let view: &'a wgpu::TextureView = unsafe { std::mem::transmute(masks) };
-            frame.write(ResourceKey::new(MASKS), view, self.name());
-        }
-        if let Some(shapes) = &bundled.shapes {
-            let view: &'a wgpu::TextureView = unsafe { std::mem::transmute(shapes) };
-            frame.write(ResourceKey::new(APERTURE_SHAPES), view, self.name());
-        }
-    }
-    fn publish<'a>(&self, frame: &mut helio_core::ResourceRegistry<'a>) {
-        if let Some(color) = self.published_color() {
-            frame.route_named_texture(LENS_COLOR, color, self.name());
-        }
-        // SAFETY: the buffer is owned by this pass, which the graph keeps
-        // alive for longer than the per-frame registry (as PostProcess does
-        // for `postprocess_uniforms`).
-        let resolved: &'a wgpu::Buffer = unsafe { std::mem::transmute(&self.resolved) };
-        frame.write(ResourceKey::new(RESOLVED_KEY), resolved, self.name());
-        // SAFETY: as for `resolved`.
-        let flare: &'a wgpu::Buffer = unsafe { std::mem::transmute(&self.flare_settings) };
-        frame.write(
-            ResourceKey::new(helio_lens_api::FLARE_SETTINGS),
-            flare,
-            self.name(),
-        );
+        ports.publish_buffer(self.io.resolved, &self.resolved);
+        ports.publish_buffer(self.io.flare_settings, &self.flare_settings);
     }
     fn execute(&mut self, ctx: &mut PassContext) -> HelioResult<()> {
-        let input = ctx
-            .registry
-            .get::<&wgpu::TextureView>(ResourceKey::new(self.input_key))
-            .or_else(|| {
-                self.input_alias.and_then(|alias| {
-                    ctx.registry
-                        .get::<&wgpu::TextureView>(ResourceKey::new(alias))
-                })
-            });
+        let input = ctx.view(self.io.color);
+        let depth = ctx.view(self.io.depth);
+        let lenses = ctx.buffer(self.io.lenses);
+        let elements = ctx.buffer(self.io.elements);
+        let bundled = self.bundled.as_ref();
+        let shapes = ctx
+            .try_view(self.io.shapes)
+            .or_else(|| bundled.and_then(|b| b.shapes.clone()));
+        let masks = ctx
+            .try_view(self.io.masks)
+            .or_else(|| bundled.and_then(|b| b.masks.clone()));
+        let prescriptions = ctx
+            .try_buffer(self.io.prescriptions)
+            .or_else(|| bundled.and_then(|b| b.bank.as_ref().map(|bank| bank.buffer().clone())));
+        let overrides = ctx.try_buffer(self.io.overrides);
         let scene = LensInputs {
             idle: self.idle,
             camera: Some(ctx.camera),
-            depth: Some(ctx.depth),
-            aperture_shapes: ctx
-                .registry
-                .get::<&wgpu::TextureView>(ResourceKey::new(APERTURE_SHAPES)),
-            masks: ctx
-                .registry
-                .get::<&wgpu::TextureView>(ResourceKey::new(MASKS)),
-            prescriptions: ctx
-                .registry
-                .get::<&wgpu::Buffer>(ResourceKey::new(PRESCRIPTIONS)),
-            overrides: ctx
-                .registry
-                .get::<&wgpu::Buffer>(ResourceKey::new(helio_lens_api::LENS_OVERRIDES)),
-            lenses: ctx
-                .scene_buffers
-                .get(helio_core::BufferKey::of("camera_lenses"))
-                .map(|handle| &handle.buffer),
-            elements: ctx
-                .scene_buffers
-                .get(helio_core::BufferKey::of("lens_elements"))
-                .map(|handle| &handle.buffer),
+            depth: Some(&depth),
+            aperture_shapes: shapes.as_ref(),
+            masks: masks.as_ref(),
+            prescriptions: prescriptions.as_ref(),
+            overrides: overrides.as_ref(),
+            lenses: Some(&lenses),
+            elements: Some(&elements),
         };
         // Must follow fog/TSR on the graphics encoder. The separate compute
         // encoder is submitted BEFORE graphics and would sample stale HDR.
@@ -1314,7 +1252,7 @@ impl RenderPass for LensPass {
         self.record(
             device,
             &mut cmds,
-            input,
+            &input,
             scene,
             &mut |cmds, name, begins| {
                 if begins {

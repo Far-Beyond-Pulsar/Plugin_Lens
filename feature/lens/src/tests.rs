@@ -305,7 +305,7 @@ impl Rig {
         self.pass.record(
             &self.device,
             &mut CommandRecorder::from_encoder(&mut encoder),
-            Some(&color),
+            &color,
             LensInputs {
                 idle: false,
                 camera: Some(&self.camera),
@@ -444,9 +444,9 @@ fn no_enabled_lens_for_the_view_passes_the_image_through_exactly() {
 }
 
 #[test]
-fn an_idle_lens_hands_its_input_on_and_drops_its_targets() {
+fn an_idle_lens_makes_no_image_and_drops_its_targets() {
     let mut rig = Rig::new();
-    rig.pass = LensPass::new(&rig.device).with_input_handed_on();
+    rig.pass = LensPass::new(&rig.device);
     let scene = Scene::new(Scene::checker, |_, _| 5.0);
     let input = rig.color_view(&scene);
     let lenses = rig
@@ -461,7 +461,7 @@ fn an_idle_lens_hands_its_input_on_and_drops_its_targets() {
         rig.pass.record(
             &rig.device,
             &mut CommandRecorder::from_encoder(&mut encoder),
-            Some(&input),
+            &input,
             LensInputs {
                 idle,
                 camera: Some(&rig.camera),
@@ -471,24 +471,24 @@ fn an_idle_lens_hands_its_input_on_and_drops_its_targets() {
             &mut |_, _, _| {},
         );
         rig.queue.submit([encoder.finish()]);
-        (
-            rig.pass.published_color().cloned(),
-            rig.pass.targets.is_some(),
-        )
+        (rig.pass.made_color().is_some(), rig.pass.targets.is_some())
     };
     assert_eq!(
         frame(true),
-        (Some(input.clone()), false),
-        "no lens: the input goes on and nothing is allocated"
+        (false, false),
+        "no lens: nothing is drawn and nothing allocated"
     );
-    let (output, _) = frame(false);
-    assert!(output.is_some_and(|output| output != input), "a lens draws");
+    assert_eq!(frame(false), (true, true), "a lens draws");
     // A lens switched off and on again within the time keeps its targets.
     for _ in 0..helio_core::gpu_cache::KEEP_FRAMES {
-        assert_eq!(frame(true), (Some(input.clone()), true));
+        assert_eq!(frame(true), (false, true));
     }
-    assert_eq!(frame(true), (Some(input.clone()), false));
-    assert!(frame(false).1, "the targets come back with a lens");
+    assert_eq!(frame(true), (false, false));
+    assert_eq!(
+        frame(false),
+        (true, true),
+        "the targets come back with a lens"
+    );
 }
 
 #[test]
@@ -662,7 +662,7 @@ fn depth_rendered_below_image_resolution_keeps_foreground_focus() {
     rig.pass.record(
         &rig.device,
         &mut CommandRecorder::from_encoder(&mut encoder),
-        Some(&color),
+        &color,
         LensInputs {
             idle: false,
             camera: Some(&rig.camera),

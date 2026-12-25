@@ -293,12 +293,12 @@ from optical order is that a front filter would scatter light *before* the
 lens's vignetting; here the scatter spreads light already vignetted, a
 difference confined to the smooth field falloff.
 
-Without such an element nothing changes: the composite writes `lens_color`
+Without such an element nothing changes: the composite writes the output colour
 directly and the two stages dispatch zero groups (`aberration_flags`,
 `ResolvedLens`). With one, the composite writes an intermediate (`composed`),
 `cs_ab_down` builds a pyramid of it (like the flare pass's: level 0 is half
 the image, each next a stride-2 4x4 box of the one before, so every level has
-the image's mean radiance), and `cs_ab_apply` writes `lens_color`.
+the image's mean radiance), and `cs_ab_apply` writes the output colour.
 
 A **scatterer** moves a share `f` of every source's light over a kernel that
 sums to 1. As a gather, the pixel loses `f` of its own light and collects
@@ -414,7 +414,7 @@ bake's tangent, so it is only consistent where the row's focal length matches.
 as one read-only storage buffer of 32-bit words (a directory, a header per lens,
 then the tables; not textures: every lens keeps its own table sizes). Layer `i` is
 `bakes[i]`. Register `bank.buffer()` under `PRESCRIPTIONS` (`"lens_prescriptions"`)
-in the graph's registry like `lens_masks`, or pass it as
+in the graph's host column like `lens_masks`, or pass it as
 `LensInputs::prescriptions`; with none a bank of no lenses is bound and the
 element covers nothing. `bank.efl_mm(layer)` and `bank.min_f_number(layer)` give
 the numbers the full-frame rule applies.
@@ -527,8 +527,7 @@ Autofocus averages a grid of depth taps in dioptres, eases in dioptres at
 
 All dispatches are sized on the GPU by `cs_resolve`. While no row enables a
 lens (`SceneBufferLiveness`, read back when the rows change) only `cs_resolve`
-runs: the pass publishes its input as `lens_color`
-(`helio_frame_api::color::advance_aliasing`) and drops its targets (80 MiB at
+runs: the pass's output is its input's own view (`Io::may_forward`) and it drops its targets (80 MiB at
 2093x1153) after `helio_core::gpu_cache::KEEP_FRAMES` such frames. A view
 without a lens while another view has one costs that workgroup and a copy.
 
@@ -561,7 +560,7 @@ The stages are timed as `Lens: focus` (2 and 3), `Lens: defocus` (4 and 5),
    the spectral weights and the transmission are applied. A lens with no map
    elements copies texel for texel; a disabled lens copies the input. With an
    aberration element the result goes to the `composed` intermediate instead
-   of `lens_color`.
+   of the output colour.
 7. `cs_ab_down` (one dispatch per pyramid level, at most 8, level 0 half the
    image) and `cs_ab_apply`: only for a lens with an aberration, filter or
    contaminant element (`aberration_flags`); both are zero-sized otherwise. See
@@ -576,10 +575,9 @@ MediaCompositePass -> Transparent -> TSR/FXAA -> LensPass -> LensFlarePass -> Po
                                      (the frame's scene colour)
 ```
 
-- Reads the configured HDR input (`with_color_input`; the feature
-  passes the frame's scene colour) and the scene depth. Depth may be at internal
+- Reads the scene colour chain (port `pre_aa`) and the scene depth. Depth may be at internal
   resolution while colour is at output resolution after TSR upscaling.
-- Writes `lens_color`: Rgba16Float, scene-linear, the size of its input.
+- Publishes the next link of the chain (port `color`): Rgba16Float, scene-linear, the size of its input.
   `LensFlarePass` and `PostProcessPass` read it.
 - Publishes `lens_resolved`: a storage buffer holding one `ResolvedLens` (88
   bytes: the optics, `natural_vignette`, `required_overscan`, `map_flags`,
@@ -596,13 +594,13 @@ MediaCompositePass -> Transparent -> TSR/FXAA -> LensPass -> LensFlarePass -> Po
   `LensComponent::register_gpu_columns_growable` and
   `LensElementComponent::register_gpu_columns_growable`. A graph without the
   `camera_lenses` buffer runs with no lens.
-- Reads the optional registry entry `lens_aperture_shapes`
+- Optional host input `lens_aperture_shapes`
   (`APERTURE_SHAPES`): a `D2Array` view of R8Unorm iris shapes, see
   `aperture_shape_array`. Without it one white 1x1 layer is bound, so the
   binding is always valid.
-- Reads the optional registry entry `lens_masks` (`MASKS`): a `D2Array` view of
+- Optional host input `lens_masks` (`MASKS`): a `D2Array` view of
   RGBA8 layers, see `mask_array`. Without it a transparent 1x1 layer is bound.
-- Reads the optional registry entry `lens_prescriptions` (`PRESCRIPTIONS`): the
+- Optional host input `lens_prescriptions` (`PRESCRIPTIONS`): the
   storage buffer of a `PrescriptionBank`. Without it a bank of no lenses is bound.
 - `ResolvedLens::map_flags` gains bit 8 (`MAP_PRESCRIPTION`).
 - `LensPass::with_bundled_resources()` registers all three optional entries from

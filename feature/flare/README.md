@@ -92,11 +92,11 @@ MediaCompositePass -> Transparent -> TSR/FXAA -> LensPass -> LensFlarePass -> Po
                                      (the frame's scene colour)
 ```
 
-- Reads `lens_flare_settings` (96 bytes, UNIFORM, published by the lens pass),
-  the optional `lens_resolved` optics (a `ResolvedLens` storage buffer) and the configured
-  HDR input (`with_color_input`; the default graphs pass the lens pass's
-  `lens_color`).
-- Writes `lens_output`: Rgba16Float at a quarter of the input resolution.
+- Ports: `flare_settings` (`FLARE_SETTINGS`, 96 bytes, published by the lens
+  pass), `resolved` (`RESOLVED`, the optics) and `pre_aa` (the scene colour
+  chain; default wiring takes the lens's image).
+- Publishes `glare` (`helio_frame_api::color::GLARE`): Rgba16Float at a quarter
+  of the input resolution.
 - Records on the graphics encoder after its producers. The compute encoder is
   submitted before graphics and would sample the previous frame.
 - Reading the AA output keeps screen-space optics out of temporal history and
