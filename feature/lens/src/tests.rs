@@ -149,7 +149,7 @@ impl Rig {
             contents: bytes(&[camera, camera]),
             usage: wgpu::BufferUsages::STORAGE,
         });
-        let pass = LensPass::new_with_user(&device, SIZE, SIZE, snippet);
+        let pass = LensPass::new_with_user(&device, snippet);
         Self {
             device,
             queue,
@@ -305,7 +305,7 @@ impl Rig {
         self.pass.record(
             &self.device,
             &mut CommandRecorder::from_encoder(&mut encoder),
-            Some(&color),
+            &color,
             LensInputs {
                 idle: false,
                 camera: Some(&self.camera),
@@ -317,11 +317,12 @@ impl Rig {
                 prescriptions: self.prescriptions.as_ref().map(PrescriptionBank::buffer),
                 overrides: overrides.as_ref(),
             },
+            &mut |_, _, _| {},
         );
         self.queue.submit([encoder.finish()]);
-        let output = self.read_texture(&self.pass.targets.output);
+        let output = self.read_texture(&self.pass.targets.as_ref().unwrap().output);
         let coc = self
-            .read_texture(&self.pass.targets.coc)
+            .read_texture(&self.pass.targets.as_ref().unwrap().coc)
             .as_chunks::<4>()
             .0
             .iter()
@@ -443,6 +444,54 @@ fn no_enabled_lens_for_the_view_passes_the_image_through_exactly() {
 }
 
 #[test]
+fn an_idle_lens_makes_no_image_and_drops_its_targets() {
+    let mut rig = Rig::new();
+    rig.pass = LensPass::new(&rig.device);
+    let scene = Scene::new(Scene::checker, |_, _| 5.0);
+    let input = rig.color_view(&scene);
+    let lenses = rig
+        .device
+        .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("lens test rows"),
+            contents: bytes(&[lens()]),
+            usage: wgpu::BufferUsages::STORAGE,
+        });
+    let mut frame = |idle: bool| {
+        let mut encoder = rig.device.create_command_encoder(&Default::default());
+        rig.pass.record(
+            &rig.device,
+            &mut CommandRecorder::from_encoder(&mut encoder),
+            &input,
+            LensInputs {
+                idle,
+                camera: Some(&rig.camera),
+                lenses: (!idle).then_some(&lenses),
+                ..Default::default()
+            },
+            &mut |_, _, _| {},
+        );
+        rig.queue.submit([encoder.finish()]);
+        (rig.pass.made_color().is_some(), rig.pass.targets.is_some())
+    };
+    assert_eq!(
+        frame(true),
+        (false, false),
+        "no lens: nothing is drawn and nothing allocated"
+    );
+    assert_eq!(frame(false), (true, true), "a lens draws");
+    // A lens switched off and on again within the time keeps its targets.
+    for _ in 0..helio_core::gpu_cache::KEEP_FRAMES {
+        assert_eq!(frame(true), (false, true));
+    }
+    assert_eq!(frame(true), (false, false));
+    assert_eq!(
+        frame(false),
+        (true, true),
+        "the targets come back with a lens"
+    );
+}
+
+#[test]
 fn resolve_matches_the_first_enabled_row_of_the_view() {
     let mut rig = Rig::new();
     let scene = Scene::new(Scene::checker, |_, _| 3.0);
@@ -534,6 +583,26 @@ fn thin_lens_circle_of_confusion_matches_the_formula() {
 }
 
 #[test]
+fn a_circle_no_wider_than_a_pixel_leaves_the_image_as_it_is() {
+    let mut rig = Rig::new();
+    let scene = Scene::new(Scene::checker, |_, _| 9.0);
+    let color = rig.color_view(&scene);
+    let sharp = rig.read_texture(&color);
+    let mut with_circle = |circle: f32| {
+        let mut lens = lens();
+        lens.focus_distance_m = 3.0;
+        lens.f_number = 1.0;
+        // The circle is inversely proportional to the f-number.
+        lens.f_number = expected_coc(&lens, 3.0, 9.0) / circle;
+        let frame = rig.record(&scene, Some(&[lens]), None);
+        assert!((frame.coc(SIZE / 2, SIZE / 2)[0] - circle).abs() < 0.05);
+        frame.output
+    };
+    assert!(with_circle(0.8) == sharp, "no light leaves the pixel");
+    assert!(with_circle(2.0) != sharp, "a wider circle blurs");
+}
+
+#[test]
 fn depth_rendered_below_image_resolution_keeps_foreground_focus() {
     let mut rig = Rig::new();
     // The depth buffer is a quarter-size texture; the foreground column's
@@ -593,7 +662,7 @@ fn depth_rendered_below_image_resolution_keeps_foreground_focus() {
     rig.pass.record(
         &rig.device,
         &mut CommandRecorder::from_encoder(&mut encoder),
-        Some(&color),
+        &color,
         LensInputs {
             idle: false,
             camera: Some(&rig.camera),
@@ -605,9 +674,10 @@ fn depth_rendered_below_image_resolution_keeps_foreground_focus() {
             prescriptions: None,
             overrides: None,
         },
+        &mut |_, _, _| {},
     );
     rig.queue.submit([encoder.finish()]);
-    let coc = rig.read_texture(&rig.pass.targets.coc);
+    let coc = rig.read_texture(&rig.pass.targets.as_ref().unwrap().coc);
     let at = |x: u32| f16_to_f32(coc[((64 * SIZE + x) * 4) as usize]);
     assert!(at(62).abs() < 0.05, "foreground focus {}", at(62));
     assert!(at(20) > 3.0, "background blur {}", at(20));
@@ -1633,6 +1703,68 @@ fn pupil_elements_are_region_limited() {
         (covered_x / uncovered_x - 0.5).abs() < 0.07,
         "covered {covered_x}, uncovered {uncovered_x}"
     );
+}
+
+/// The pixels of a tile share the pupil's integral, taken at the tile's
+/// corners where the shape changes across the field. An element limited to a
+/// region makes every pixel integrate its own; a half plane past the frame's
+/// edge covers all of it, so both ways draw the same lens. The near layer's
+/// coverage shows the integral undivided.
+#[test]
+fn a_tile_shares_the_integral_each_pixel_would_take() {
+    let mut rig = Rig::new();
+    // Bright patches behind the focus and in front of it.
+    let scene = Scene::new(
+        |x, y| {
+            if (x / 12 + y / 12).is_multiple_of(3) {
+                [6.0, 4.0, 2.0]
+            } else {
+                [0.1, 0.2, 0.3]
+            }
+        },
+        |x, _| if x % 48 < 14 { 0.55 } else { f32::INFINITY },
+    );
+    let mut lens = bokeh_lens();
+    lens.focal_length_mm = 50.0;
+    let everywhere = LensRegion::HalfPlane {
+        angle: 0.0,
+        offset: -10.0,
+    };
+    let shapes = |region: LensRegion<'static>| {
+        [
+            LensElementRow::pupil(region).with_iris(5, 0.2, 0.4),
+            LensElementRow::pupil(region)
+                .with_iris(7, 0.3, 0.2)
+                .with_cats_eye(1.0, 1.0)
+                .with_spherical_aberration(0.8, 0.7),
+            LensElementRow::pupil(region).with_swirl(2.0),
+            LensElementRow::longitudinal_ca(-0.4, 0.0, -0.2, region),
+        ]
+    };
+    lens.aperture_blades = 6;
+    for (index, (tile, pixel)) in shapes(LensRegion::FullFrame)
+        .into_iter()
+        .zip(shapes(everywhere))
+        .enumerate()
+    {
+        let mut near = |element| {
+            rig.record(&scene, Some(&[lens]), Some(&[element]));
+            let layer = rig.read_texture(&rig.pass.targets.as_ref().unwrap().near);
+            let coverage = layer.as_chunks::<4>().0.iter().map(|t| f16_to_f32(t[3]));
+            coverage.collect::<Vec<f32>>()
+        };
+        let (tile, pixel) = (near(tile), near(pixel));
+        assert!(pixel.iter().any(|&a| a > 0.2 && a < 0.8), "partly covered");
+        let furthest = tile
+            .iter()
+            .zip(&pixel)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0, f32::max);
+        println!("shape {index}: {furthest:.5}");
+        // A tile is an eighth of this frame's width, and the error shrinks at
+        // least in proportion: under 0.3 % on a frame 1920 pixels wide.
+        assert!(furthest < 0.04, "shape {index}: {furthest}");
+    }
 }
 
 #[test]

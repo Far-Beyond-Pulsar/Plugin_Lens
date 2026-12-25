@@ -274,8 +274,8 @@ impl Bundled {
 #[derive(Default, Clone, Copy)]
 pub struct LensInputs<'a> {
     /// No row of `camera_lenses` enables a lens (`SceneBufferLiveness`, read
-    /// back when the rows change; live until known): only the pass-through
-    /// composite runs, not the stages whose work is zero groups.
+    /// back when the rows change; live until known): the image goes on
+    /// as it came.
     pub idle: bool,
     pub camera: Option<&'a wgpu::Buffer>,
     pub depth: Option<&'a wgpu::TextureView>,
@@ -295,6 +295,18 @@ pub struct LensInputs<'a> {
 }
 
 type BindingKey = ([Option<wgpu::TextureView>; 4], [Option<wgpu::Buffer>; 5]);
+
+/// The bind groups over one set of inputs and targets.
+struct Bindings {
+    key: BindingKey,
+    resolve: wgpu::BindGroup,
+    /// The stages after the resolve in recording order, the pyramid's one per
+    /// level; made with the first frame that runs them.
+    stages: Option<Vec<wgpu::BindGroup>>,
+}
+
+/// Brackets a run of stages with a named GPU timing scope: `true` begins it.
+type Scope<'a> = dyn FnMut(&mut CommandRecorder<'_>, &'static str, bool) + 'a;
 
 // Stages in recording order; `args` holds one indirect triple per stage after
 // the resolve. The aberration stage follows the composite: `DOWN` runs once
@@ -463,7 +475,7 @@ impl Ports for LensPorts {
         let color = io.read("pre_aa", color::SCENE_COLOR);
         io.any_extent();
         let output = io.publish("color", color::SCENE_COLOR_OUTPUT);
-        io.bypass(color, output);
+        io.may_forward(color, output);
         let depth = io.read("depth", gbuffer::DEPTH);
         io.any_extent();
         let lenses = io.scene(CAMERA_LENSES);
@@ -497,6 +509,8 @@ pub struct LensPass {
     /// Whether any lens row is enabled, and so whether the lens stages have work.
     liveness: helio_core::SceneBufferLiveness,
     idle: bool,
+    /// Frames since the targets were last written.
+    idle_frames: u64,
     stages: [Stage; STAGES],
     sampler: wgpu::Sampler,
     /// Indirect dispatch triples, sized by `cs_resolve` from the lens row.
@@ -524,11 +538,13 @@ pub struct LensPass {
     fallback_shapes_ready: bool,
     /// One transparent black layer: the mask array when the host supplies none.
     fallback_masks_view: wgpu::TextureView,
-    targets: Targets,
+    /// Made at the input's size by the first frame with a lens, and dropped
+    /// after [`helio_core::gpu_cache::KEEP_FRAMES`] frames without one.
+    targets: Option<Targets>,
     /// The bundled bank, masks and iris shapes, used where the host gives
     /// none, when it asked for them ([`Self::with_bundled_resources`]).
     bundled: Option<Bundled>,
-    bindings: Option<(BindingKey, Vec<wgpu::BindGroup>)>,
+    bindings: Option<Bindings>,
 }
 
 /// A host's WGSL for [`element_kind::USER`] elements (see
@@ -544,8 +560,8 @@ impl LensPass {
         self
     }
 
-    pub fn new(device: &wgpu::Device, width: u32, height: u32) -> Self {
-        Self::new_with_user(device, width, height, None)
+    pub fn new(device: &wgpu::Device) -> Self {
+        Self::new_with_user(device, None)
     }
 
     /// Like [`Self::new`], with a WGSL snippet implementing
@@ -555,12 +571,7 @@ impl LensPass {
     /// (see [`user`]); a hook it omits is the identity. Without a snippet
     /// `USER` elements are ignored entirely: they set no stage flags and the
     /// shader is the stock one.
-    pub fn new_with_user(
-        device: &wgpu::Device,
-        width: u32,
-        height: u32,
-        user_wgsl: Option<&str>,
-    ) -> Self {
+    pub fn new_with_user(device: &wgpu::Device, user_wgsl: Option<&str>) -> Self {
         let shader = match user_wgsl {
             None => helio_core::shader::module_with(
                 device,
@@ -588,7 +599,7 @@ impl LensPass {
                 immediate_size: 0,
             });
             let pipeline = helio_core::shader::create_compute_pipeline_deferred(
-                &device,
+                device,
                 wgpu::ComputePipelineDescriptor {
                     label: Some(label),
                     layout: Some(&pipeline_layout),
@@ -750,6 +761,7 @@ impl LensPass {
             limits: LensLimits::default(),
             liveness: helio_core::SceneBufferLiveness::with_row_predicate(lens_row_is_enabled),
             idle: false,
+            idle_frames: 0,
             stages,
             sampler: device.create_sampler(&wgpu::SamplerDescriptor {
                 label: Some("Lens sampler"),
@@ -861,7 +873,7 @@ impl LensPass {
                     dimension: Some(wgpu::TextureViewDimension::D2Array),
                     ..Default::default()
                 }),
-            targets: Targets::new(device, width, height),
+            targets: None,
             bundled: None,
             bindings: None,
         }
@@ -881,56 +893,40 @@ impl LensPass {
         self
     }
 
-    pub fn output_view(&self) -> &wgpu::TextureView {
-        &self.targets.output
-    }
-
     /// The buffer holding this frame's [`ResolvedLens`].
     pub fn resolved_buffer(&self) -> &wgpu::Buffer {
         &self.resolved
     }
 
-    fn resize(&mut self, device: &wgpu::Device, width: u32, height: u32) {
-        if self.targets.size != (width.max(1), height.max(1)) {
-            self.targets = Targets::new(device, width, height);
-            self.bindings = None;
-        }
-    }
-
-    fn clear(&self, cmds: &mut CommandRecorder<'_>) {
-        let attachments = [Some(wgpu::RenderPassColorAttachment {
-            view: &self.targets.output,
-            resolve_target: None,
-            depth_slice: None,
-            ops: wgpu::Operations {
-                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                store: wgpu::StoreOp::Store,
-            },
-        })];
-        // Fast clear: no stale image when the input vanishes.
-        let _pass = cmds.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("Lens clear"),
-            color_attachments: &attachments,
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
+    /// The image this frame's lens made; none without a lens.
+    fn made_color(&self) -> Option<&wgpu::TextureView> {
+        let targets = self.targets.as_ref().filter(|_| !self.idle)?;
+        Some(&targets.output)
     }
 
     fn record(
         &mut self,
         device: &wgpu::Device,
         cmds: &mut CommandRecorder<'_>,
-        input: Option<&wgpu::TextureView>,
+        input: &wgpu::TextureView,
         scene: LensInputs<'_>,
+        scope: &mut Scope<'_>,
     ) {
-        let Some(input) = input else {
-            self.clear(cmds);
-            cmds.clear_buffer(&self.flare_settings, 0, None);
-            return;
-        };
-        self.resize(device, input.texture().width(), input.texture().height());
+        self.idle = scene.idle;
+        if scene.idle {
+            self.idle_frames += 1;
+            if self.idle_frames > helio_core::gpu_cache::KEEP_FRAMES && self.targets.is_some() {
+                self.targets = None;
+                self.bindings = None;
+            }
+        } else {
+            self.idle_frames = 0;
+            let size = (input.texture().width(), input.texture().height());
+            if self.targets.as_ref().is_none_or(|t| t.size != size) {
+                self.targets = Some(Targets::new(device, size.0, size.1));
+                self.bindings = None;
+            }
+        }
         if !self.fallback_shapes_ready {
             // The neutral aperture layer is plain white; a texture cannot be
             // created filled without a queue, so the first frame clears it.
@@ -980,12 +976,19 @@ impl LensPass {
                 Some(overrides.clone()),
             ],
         );
-        if self.bindings.as_ref().map(|(k, _)| k) != Some(&key) {
-            let t = &self.targets;
-            let groups = [
-                (
+        let bind = |stage: usize, entries: &[wgpu::BindGroupEntry<'_>]| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some(self.stages[stage].label),
+                layout: &self.stages[stage].layout,
+                entries,
+            })
+        };
+        if self.bindings.as_ref().map(|bindings| &bindings.key) != Some(&key) {
+            self.bindings = Some(Bindings {
+                key,
+                resolve: bind(
                     RESOLVE,
-                    vec![
+                    &[
                         entry(0, lenses.as_entire_binding()),
                         entry(1, elements.as_entire_binding()),
                         entry(2, camera.as_entire_binding()),
@@ -1000,6 +1003,12 @@ impl LensPass {
                         entry(OVERRIDES_BINDING, overrides.as_entire_binding()),
                     ],
                 ),
+                stages: None,
+            });
+        }
+        let bindings = self.bindings.as_mut().expect("made above");
+        if let (None, false, Some(t)) = (&bindings.stages, scene.idle, &self.targets) {
+            let groups = [
                 (
                     COC,
                     vec![
@@ -1099,29 +1108,23 @@ impl LensPass {
                     entry(BANK_BINDING, bank.as_entire_binding()),
                 ],
             );
-            // Order: the seven main stages, the pyramid levels, then the apply.
-            let groups = groups
-                .into_iter()
-                .chain(down)
-                .chain(std::iter::once(apply))
-                .map(|(stage, entries)| {
-                    device.create_bind_group(&wgpu::BindGroupDescriptor {
-                        label: Some(self.stages[stage].label),
-                        layout: &self.stages[stage].layout,
-                        entries: &entries,
-                    })
-                })
-                .collect();
-            self.bindings = Some((key, groups));
+            bindings.stages = Some(
+                groups
+                    .into_iter()
+                    .chain(down)
+                    .chain(std::iter::once(apply))
+                    .map(|(stage, entries)| bind(stage, &entries))
+                    .collect(),
+            );
         }
-        let groups = &self.bindings.as_ref().unwrap().1;
+        let bindings = self.bindings.as_ref().expect("made above");
         {
             let mut pass = cmds.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some(self.stages[RESOLVE].label),
                 timestamp_writes: None,
             });
             pass.set_pipeline(&self.stages[RESOLVE].pipeline);
-            pass.set_bind_group(0, &groups[RESOLVE], &[]);
+            pass.set_bind_group(0, &bindings.resolve, &[]);
             pass.dispatch_workgroups(1, 1, 1);
         }
         // The flare pass reads the view's flare settings as a uniform.
@@ -1132,24 +1135,34 @@ impl LensPass {
             0,
             std::mem::size_of::<helio_lens_api::GpuLensFlare>() as u64,
         );
-        // Every later dispatch is GPU-sized: zero groups while the view has no
-        // enabled lens, except the composite, which copies the image through.
         if scene.idle {
-            // Every stage before the composite dispatches zero groups with no
-            // lens, and each is a compute pass of its own: only the
-            // composite, which copies the image through, has work.
-            self.dispatch(cmds, COMPOSITE, &groups[COMPOSITE], COMPOSITE as u64 - 1);
             return;
         }
-        for (stage, group) in groups.iter().enumerate().take(COMPOSITE + 1).skip(COC) {
-            self.dispatch(cmds, stage, group, stage as u64 - 1);
+        // Every later dispatch is GPU-sized: zero groups while the view has no
+        // enabled lens, except the composite, which copies the image through.
+        let groups = bindings.stages.as_ref().expect("made with the targets");
+        let stage = |cmds: &mut CommandRecorder<'_>, stage: usize| {
+            self.dispatch(cmds, stage, &groups[stage - COC], stage as u64 - 1);
+        };
+        for (name, stages) in [
+            ("Lens: focus", COC..=DILATE),
+            ("Lens: defocus", PREFILTER..=GATHER),
+            ("Lens: composite", COMPOSITE..=COMPOSITE),
+        ] {
+            scope(cmds, name, true);
+            for index in stages {
+                stage(cmds, index);
+            }
+            scope(cmds, name, false);
         }
-        // The aberration stage: zero groups unless an element asks for it.
-        let levels = self.targets.pyramid_levels.len();
-        for level in 0..levels {
-            self.dispatch(cmds, DOWN, &groups[DOWN + level], ARGS_DOWN + level as u64);
+        // The aberration stages: zero groups unless an element asks for them.
+        scope(cmds, "Lens: filters", true);
+        let (apply, down) = groups[DOWN - COC..].split_last().expect("the apply stage");
+        for (level, group) in down.iter().enumerate() {
+            self.dispatch(cmds, DOWN, group, ARGS_DOWN + level as u64);
         }
-        self.dispatch(cmds, APPLY, &groups[DOWN + levels], ARGS_APPLY);
+        self.dispatch(cmds, APPLY, apply, ARGS_APPLY);
+        scope(cmds, "Lens: filters", false);
     }
 
     /// One GPU-sized dispatch: the workgroup counts are the `slot`th triple of
@@ -1197,12 +1210,12 @@ impl RenderPass for LensPass {
         }
         Ok(())
     }
-    fn on_resize(&mut self, device: &wgpu::Device, size: helio_core::RenderSize) {
-        let [width, height] = size.internal;
-        self.resize(device, width, height);
-    }
     fn publish(&self, ports: &mut PassIo<'_>) {
-        ports.publish_view(self.io.output, &self.targets.output);
+        // Without a lens the image goes on as it came.
+        match self.made_color() {
+            Some(color) => ports.publish_view(self.io.output, color),
+            None => ports.forward(self.io.output, self.io.color),
+        }
         ports.publish_buffer(self.io.resolved, &self.resolved);
         ports.publish_buffer(self.io.flare_settings, &self.flare_settings);
     }
@@ -1218,9 +1231,9 @@ impl RenderPass for LensPass {
         let masks = ctx
             .try_view(self.io.masks)
             .or_else(|| bundled.and_then(|b| b.masks.clone()));
-        let prescriptions = ctx.try_buffer(self.io.prescriptions).or_else(|| {
-            bundled.and_then(|b| b.bank.as_ref().map(|bank| bank.buffer().clone()))
-        });
+        let prescriptions = ctx
+            .try_buffer(self.io.prescriptions)
+            .or_else(|| bundled.and_then(|b| b.bank.as_ref().map(|bank| bank.buffer().clone())));
         let overrides = ctx.try_buffer(self.io.overrides);
         let scene = LensInputs {
             idle: self.idle,
@@ -1235,7 +1248,20 @@ impl RenderPass for LensPass {
         };
         // Must follow fog/TSR on the graphics encoder. The separate compute
         // encoder is submitted BEFORE graphics and would sample stale HDR.
-        self.record(ctx.device, &mut ctx.graphics_cmds(), Some(&input), scene);
+        let (device, mut cmds) = (ctx.device, ctx.graphics_cmds());
+        self.record(
+            device,
+            &mut cmds,
+            &input,
+            scene,
+            &mut |cmds, name, begins| {
+                if begins {
+                    ctx.begin_gpu_scope(cmds, name);
+                } else {
+                    ctx.end_gpu_scope(cmds, name);
+                }
+            },
+        );
         Ok(())
     }
 }

@@ -27,9 +27,8 @@ impl Feature for LensFeature {
                 "Passes: Post",
                 "Lens elements: water drops, iris shapes and user lenses.",
                 |build| {
-                    let (iw, ih) = build.env.internal_size();
                     let user = build.env.setting::<LensUser>().map(|user| user.0);
-                    let pass = LensPass::new_with_user(build.env.device, iw, ih, user)
+                    let pass = LensPass::new_with_user(build.env.device, user)
                         .with_limits(
                             build
                                 .env
