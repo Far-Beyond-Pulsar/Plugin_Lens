@@ -14,10 +14,18 @@
 //! `(keep, add) -> ((1 - t) keep, (1 - t) add + t v)`, exactly the sequential
 //! `lerp(previous, v, t)` an override of a plain setting would be.
 
-/// Graph key of the blended overrides for the view ([`GpuLensOverrides`], a
-/// storage buffer). Whoever blends volumes publishes it; the lens pass reads
-/// it. Without one, the lens uses its own values.
-pub const LENS_OVERRIDES: &str = "lens_overrides";
+/// The blended overrides for the view ([`GpuLensOverrides`], a storage
+/// buffer). Whoever blends volumes publishes it; the lens pass reads it.
+/// Without one, the lens uses its own values.
+#[cfg(feature = "gpu")]
+pub const LENS_OVERRIDES: helio_core::graph::ports::Contract<helio_core::graph::ports::Buffer> =
+    helio_core::graph::ports::Contract::buffer(
+        "lens_overrides",
+        helio_core::graph::ports::Layout {
+            id: "helio.lens.overrides",
+            stride: std::mem::size_of::<GpuLensOverrides>() as u64,
+        },
+    );
 
 /// `LensVolumeOverrides`, `LensOverrides` and their functions in WGSL
 /// (`//!use lens_overrides`).

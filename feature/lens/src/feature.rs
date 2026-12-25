@@ -1,12 +1,11 @@
 //! The camera lens as a feature: its elements (water drops, iris shapes,
 //! user lenses) over the resolved scene colour, at the frame's resolved
-//! slot. It reads the colour chain's current colour and advances it to
-//! [`crate::LENS_COLOR`].
+//! slot. It reads the colour chain and writes the next link.
 
 use helio_feature_api::{pass_node, Feature, FeatureRegistrar};
-use helio_frame_api::{color, FrameNode, Slot};
+use helio_frame_api::{FrameNode, Slot};
 
-use crate::{LensLimits, LensPass, LensUser, LENS_COLOR};
+use crate::{LensLimits, LensPass, LensPorts, LensUser};
 
 /// The camera lens ([`crate`]).
 pub struct LensFeature;
@@ -29,7 +28,6 @@ impl Feature for LensFeature {
                 "Lens elements: water drops, iris shapes and user lenses.",
                 |build| {
                     let (iw, ih) = build.env.internal_size();
-                    let input = color::current(build.env);
                     let user = build.env.setting::<LensUser>().map(|user| user.0);
                     let pass = LensPass::new_with_user(build.env.device, iw, ih, user)
                         .with_limits(
@@ -39,14 +37,12 @@ impl Feature for LensFeature {
                                 .copied()
                                 .unwrap_or_default(),
                         )
-                        .with_color_input(input)
-                        .with_color_alias(color::alias(build.env))
                         .with_bundled_resources();
                     build.graph.add_pass(Box::new(pass));
-                    color::advance(build.env, LENS_COLOR);
                     Ok(())
                 },
             )
+            .with_ports::<LensPorts>()
             .in_slot(Slot::Resolved, 0),
         );
     }

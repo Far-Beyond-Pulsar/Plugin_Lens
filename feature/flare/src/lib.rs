@@ -1,23 +1,31 @@
 //! Scene-linear lens response: image-based scattering of everything bright in
 //! the frame plus analytic lens sources from scene lights. See README.md for
-//! the optical model and the `lens_flare_settings` -> `lens_output` contract.
+//! the optical model and the `lens_flare_settings` -> scene colour chain contract.
 
 pub mod feature;
 pub use feature::LensFlareFeature;
 
-use helio_core::graph::ResourceBuilder;
+use helio_core::graph::ports::{
+    Buffer, Contract, Io, Opt, Port, PortDecl, Ports, Texture, TextureType, Value,
+};
 use helio_core::shader::ShaderSnippet;
-use helio_core::{CommandRecorder, PassContext, RenderPass, ResourceKey, Result as HelioResult};
-use helio_mesh_api::{OccluderAlpha, RayOccluders};
-use helio_pass_lens::{ResolvedLens, RESOLVED_KEY};
+use helio_core::{
+    CommandRecorder, Demands, PassContext, PassIo, PortReads, PrepareContext, RenderPass,
+    Result as HelioResult,
+};
+use helio_frame_api::{color, gbuffer};
+use helio_mesh_api::{OccluderAlpha, OccluderScene, RayOccluderPorts, RayOccluders};
+use helio_pass_lens::{ResolvedLens, RESOLVED};
 use wgpu::util::DeviceExt;
 
 pub mod gpu_types;
 pub use gpu_types::*;
 
-pub const OUTPUT_KEY: &str = "lens_output";
-/// Optional graph texture replacing the built-in procedural lens dirt.
-pub const DIRT_KEY: &str = "lens_dirt";
+/// Optional host texture replacing the built-in procedural lens dirt.
+pub const DIRT: Contract<Texture> = Contract::texture(
+    "lens_dirt",
+    TextureType::internal(wgpu::TextureFormat::Rgba8Unorm),
+);
 pub const OUTPUT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
 /// Mip levels of the extracted-light pyramid; must equal `LEVELS` in the WGSL.
@@ -99,16 +107,73 @@ type BindingKey = [Option<wgpu::TextureView>; 6];
 /// stops recording.
 const QUIET_FRAMES: u32 = 8;
 
+/// The pass's ports. Declared the same for both ways a light reaches the lens:
+/// the shadow maps stay unbound where rays say it, the occluders' rows where
+/// the maps do.
+#[derive(Clone, Copy)]
+pub struct FlarePorts {
+    color: Port<Texture>,
+    depth: Port<Texture>,
+    lenses: Port<Buffer>,
+    lights: Port<Buffer>,
+    settings: Opt<Buffer>,
+    resolved: Opt<Buffer>,
+    atlas: Opt<Texture>,
+    matrices: Opt<Buffer>,
+    aperture: Opt<Texture>,
+    dirt: Opt<Texture>,
+    sun_maps: Port<Value<()>>,
+    occluders: RayOccluderPorts,
+    glare: Port<Texture>,
+}
+
+impl Ports for FlarePorts {
+    fn declare(io: &mut Io) -> Self {
+        let color = io.read("pre_aa", color::SCENE_COLOR);
+        io.any_extent();
+        let depth = io.read("depth", gbuffer::DEPTH);
+        io.any_extent();
+        let lenses = io.scene(helio_pass_lens::CAMERA_LENSES);
+        let lights = io.scene(helio_light_api::SCENE_LIGHTS);
+        let settings = io.maybe("flare_settings", helio_lens_api::FLARE_SETTINGS);
+        let resolved = io.maybe("resolved", RESOLVED);
+        let atlas = io.maybe("shadow_atlas", helio_light_api::SHADOW_ATLAS);
+        let matrices = io.maybe("shadow_matrices", helio_light_api::SHADOW_MATRICES);
+        let aperture = io.maybe("portal_mask", helio_portal_api::PORTAL_MASK);
+        io.any_extent();
+        let dirt = io.host_maybe("dirt", DIRT);
+        io.any_extent();
+        let sun_maps = io.optional("sun_shadow_maps", helio_light_api::SUN_SHADOW_MAPS);
+        let scene = OccluderScene::declare(io);
+        let occluders = RayOccluderPorts::declare(io, scene);
+        let glare = io.publish("glare", color::GLARE);
+        Self {
+            color,
+            depth,
+            lenses,
+            lights,
+            settings,
+            resolved,
+            atlas,
+            matrices,
+            aperture,
+            dirt,
+            sun_maps,
+            occluders,
+            glare,
+        }
+    }
+}
+
 pub struct LensFlarePass {
+    decls: Vec<PortDecl>,
+    io: FlarePorts,
     /// Whether any `camera_lenses` row enables a lens (read back when the rows
     /// change; live until known), and the frames since none did: with no
     /// lens the passes below dispatch zero groups, each a compute pass of its
     /// own, so after the flare has faded the pass records nothing.
     liveness: helio_core::SceneBufferLiveness,
     quiet_frames: u32,
-    input_key: &'static str,
-    /// The image the input may be a view of (`helio_frame_api::color::alias`).
-    input_alias: Option<&'static str>,
     control: helio_core::shader::DeferredCompute,
     extract: helio_core::shader::DeferredCompute,
     downsample: helio_core::shader::DeferredCompute,
@@ -463,13 +528,14 @@ impl LensFlarePass {
         let (dirt_texture, dirt_upload) = procedural_dirt(device);
         let (w, h) = reduced_size(width, height);
         let history = history_texture(device, w, h);
+        let (decls, io) = FlarePorts::declared(Vec::new());
         Self {
+            decls,
+            io,
             liveness: helio_core::SceneBufferLiveness::with_row_predicate(|row| {
                 row.get(4..8).is_some_and(|word| word != [0, 0, 0, 0])
             }),
             quiet_frames: 0,
-            input_key: helio_frame_api::color::SCENE_COLOR,
-            input_alias: None,
             control: pipeline("cs_control", &[Some(&control_layout)]),
             extract: pipeline("cs_extract", &[Some(&image_layout), Some(&optics_layout)]),
             downsample: pipeline("cs_downsample", &[Some(&image_layout)]),
@@ -554,20 +620,6 @@ impl LensFlarePass {
             fallback_shadow: depth_texture("Lens empty shadow atlas", true),
             bindings: None,
         }
-    }
-
-    /// Select a resolved HDR texture, e.g. the TSR output. Configure before graph
-    /// construction.
-    pub fn with_color_input(mut self, key: &'static str) -> Self {
-        self.input_key = key;
-        self
-    }
-
-    /// The image the input may be a view of (`helio_frame_api::color::alias`):
-    /// read too, so it stays alive, and used when the input is not published.
-    pub fn with_color_alias(mut self, alias: Option<&'static str>) -> Self {
-        self.input_alias = alias;
-        self
     }
 
     pub fn output_view(&self) -> &wgpu::TextureView {
@@ -922,7 +974,7 @@ fn reduced_size(width: u32, height: u32) -> (u32, u32) {
 }
 
 /// Deterministic procedural front-element dirt: soft smudges and fine specks
-/// on a faint haze, luminance roughly 0..1. Replace with `DIRT_KEY`.
+/// on a faint haze, luminance roughly 0..1. Replace with [`DIRT`].
 fn procedural_dirt(device: &wgpu::Device) -> (wgpu::Texture, wgpu::Buffer) {
     let size = DIRT_SIZE as usize;
     let mut value = vec![0.04f32; size * size];
@@ -992,59 +1044,26 @@ fn procedural_dirt(device: &wgpu::Device) -> (wgpu::Texture, wgpu::Buffer) {
 }
 
 impl RenderPass for LensFlarePass {
-    fn declare_frame_demands(
-        &mut self,
-        _ctx: &helio_core::PrepareContext,
-        demands: &mut helio_core::FrameDemands,
-    ) {
-        // A live lens occludes its flare through the maps.
-        if self.quiet_frames <= QUIET_FRAMES && self.occluders.is_none() {
-            demands.demand(helio_light_api::SUN_SHADOW_MAPS);
-        }
+    fn ports(&self) -> &[PortDecl] {
+        &self.decls
     }
 
-    fn scene_buffers(&self) -> &'static [&'static str] {
-        const SCENE_BUFFERS: &[&str] = &[helio_light_api::LIGHT_LIST, "camera_lenses"];
-        if self.occluders.is_none() {
-            return SCENE_BUFFERS;
+    fn declare_frame_demands(&mut self, _ctx: &PrepareContext, demands: &mut Demands<'_>) {
+        // A live lens occludes its flare through the maps.
+        if self.quiet_frames <= QUIET_FRAMES && self.occluders.is_none() {
+            demands.demand(self.io.sun_maps);
         }
-        helio_frame_api::static_names(&[SCENE_BUFFERS, &RayOccluders::SCENE_BUFFERS].concat())
     }
 
     fn name(&self) -> &'static str {
         "LensFlare"
     }
-    fn writes(&self) -> &'static [&'static str] {
-        &[OUTPUT_KEY]
-    }
-    fn declare_resources(&self, builder: &mut ResourceBuilder) {
-        builder.read(helio_lens_api::FLARE_SETTINGS);
-        builder.read(self.input_key);
-        if let Some(alias) = self.input_alias {
-            builder.read(alias);
-        }
-        // Analytic light sources: current-frame shadows for lens visibility (optional when shadow atlas is omitted).
-        if self.occluders.is_some() {
-            RayOccluders::declare(builder);
-        } else {
-            builder.read_optional(helio_light_api::SHADOW_ATLAS);
-            builder.read_optional(helio_light_api::SHADOW_MATRICES);
-        }
-        builder.read(DIRT_KEY);
-        builder.read(RESOLVED_KEY);
-        builder.read_optional(helio_portal_api::PORTAL_MASK);
-        // A manually owned resource: this declaration tracks its dependency,
-        // while publish routes the actual sampled view without a second texture.
-        builder.write_buffer(OUTPUT_KEY);
-    }
     fn prepare(&mut self, ctx: &helio_core::PrepareContext) -> HelioResult<()> {
         // History starts black and stays valid, so the lens fades in rather
         // than popping on the first frame or after being enabled.
-        let rows = ctx
-            .scene_buffers
-            .get(helio_core::BufferKey::of("camera_lenses"));
-        self.liveness.update(ctx.device, ctx.queue, rows);
-        let live = rows.is_some_and(|handle| self.liveness.maybe_live(handle));
+        let rows = ctx.rows(self.io.lenses);
+        self.liveness.update(ctx.device, ctx.queue, rows.as_ref());
+        let live = rows.is_some_and(|handle| self.liveness.maybe_live(&handle));
         self.quiet_frames = if live {
             0
         } else {
@@ -1059,58 +1078,44 @@ impl RenderPass for LensFlarePass {
         let [width, height] = size.internal;
         self.resize(device, width, height);
     }
-    fn publish<'a>(&self, frame: &mut helio_core::ResourceRegistry<'a>) {
-        frame.route_named_texture(OUTPUT_KEY, &self.output.view, self.name());
+    fn publish(&self, ports: &mut PassIo<'_>) {
+        ports.publish_view(self.io.glare, &self.output.view);
     }
     fn execute(&mut self, ctx: &mut PassContext) -> HelioResult<()> {
         if self.quiet_frames > QUIET_FRAMES {
             return Ok(());
         }
-        let input = ctx
-            .registry
-            .get(ResourceKey::new(self.input_key))
-            .or_else(|| {
-                self.input_alias
-                    .and_then(|alias| ctx.registry.get(ResourceKey::new(alias)))
-            });
-        let settings = ctx
-            .registry
-            .get(ResourceKey::new(helio_lens_api::FLARE_SETTINGS));
-        let occluders = self.occluders.as_ref().map(|rays| rays.bind_group(ctx));
+        let input = ctx.view(self.io.color);
+        let depth = ctx.view(self.io.depth);
+        let lights = ctx.buffer(self.io.lights);
+        let settings = ctx.try_buffer(self.io.settings);
+        let lens = ctx.try_buffer(self.io.resolved);
+        let aperture = ctx.try_view(self.io.aperture);
+        let atlas = ctx.try_view(self.io.atlas);
+        let matrices = ctx.try_buffer(self.io.matrices);
+        let dirt = ctx.try_view(self.io.dirt);
+        let occluders = self
+            .occluders
+            .as_ref()
+            .map(|rays| rays.bind_group(ctx, &self.io.occluders));
         let optics = OpticsInputs {
             occluders: occluders.as_ref(),
             camera: Some(ctx.camera),
-            lights: ctx
-                .scene_buffers
-                .get(helio_core::BufferKey::of(helio_light_api::LIGHT_LIST))
-                .map(|handle| &handle.buffer),
-            depth: Some(ctx.depth),
-            aperture_mask: ctx
-                .registry
-                .texture_view(ResourceKey::new(helio_portal_api::PORTAL_MASK)),
-            shadow_matrices: ctx
-                .registry
-                .get::<helio_light_api::ShadowMatricesFrameData<'_>>(
-                    helio_light_api::shadow_matrices(),
-                )
-                .map(|s| s.shadow_matrices),
-            shadow_atlas: ctx
-                .registry
-                .get::<&wgpu::TextureView>(ResourceKey::new(helio_light_api::SHADOW_ATLAS)),
-            dirt: ctx
-                .registry
-                .get::<&wgpu::TextureView>(ResourceKey::new(DIRT_KEY)),
-            lens: ctx
-                .registry
-                .get::<&wgpu::Buffer>(ResourceKey::new(RESOLVED_KEY)),
+            lights: Some(&lights),
+            depth: Some(&depth),
+            aperture_mask: aperture.as_ref(),
+            shadow_matrices: matrices.as_ref(),
+            shadow_atlas: atlas.as_ref(),
+            dirt: dirt.as_ref(),
+            lens: lens.as_ref(),
         };
         // Must follow fog/TSR on the graphics encoder. The separate compute
         // encoder is submitted BEFORE graphics and would sample stale HDR.
         self.record(
             ctx.device,
             &mut ctx.graphics_cmds(),
-            input,
-            settings,
+            Some(&input),
+            settings.as_ref(),
             optics,
         );
         Ok(())

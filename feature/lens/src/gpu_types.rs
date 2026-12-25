@@ -1,8 +1,15 @@
 //! Wire contract with other passes. The lens is resolved once per frame on
 //! the GPU; consumers read the result instead of re-matching rows.
 
-/// Graph storage buffer holding one [`ResolvedLens`], written every frame.
-pub const RESOLVED_KEY: &str = "lens_resolved";
+/// A storage buffer holding one [`ResolvedLens`], written every frame.
+pub const RESOLVED: helio_core::graph::ports::Contract<helio_core::graph::ports::Buffer> =
+    helio_core::graph::ports::Contract::buffer(
+        "lens_resolved",
+        helio_core::graph::ports::Layout {
+            id: "helio.lens.resolved",
+            stride: std::mem::size_of::<ResolvedLens>() as u64,
+        },
+    );
 
 /// [`ResolvedLens::map_flags`]: some element remaps the image (projection,
 /// distortion, shift, prism, ...), so the composite samples through the ray

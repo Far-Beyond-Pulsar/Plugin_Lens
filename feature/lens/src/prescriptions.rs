@@ -27,7 +27,14 @@ use helio_lens_optics::{LensBake, PsfTable};
 /// Optional registry entry: the storage buffer of a [`PrescriptionBank`] for
 /// `element_kind::PRESCRIPTION` elements. Without it a bank of no lenses is
 /// bound, so such an element covers nothing.
-pub const PRESCRIPTIONS: &str = "lens_prescriptions";
+pub const PRESCRIPTIONS: helio_core::graph::ports::Contract<helio_core::graph::ports::Buffer> =
+    helio_core::graph::ports::Contract::buffer(
+        "lens_prescriptions",
+        helio_core::graph::ports::Layout {
+            id: "helio.lens.prescriptions",
+            stride: 4,
+        },
+    );
 
 /// Offsets (in words) into a lens's header; `lens.wgsl` has the same list.
 pub(crate) mod word {

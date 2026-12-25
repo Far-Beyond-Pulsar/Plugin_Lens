@@ -1,9 +1,17 @@
 //! The flare settings block of a lens.
 
-/// Graph key of the flare settings the flare pass reads this frame: a
-/// [`GpuLensFlare`] uniform buffer, published by the lens pass from the
-/// view's lens (all zero, so disabled, where the view has none).
-pub const FLARE_SETTINGS: &str = "lens_flare_settings";
+/// The flare settings the flare pass reads this frame: a [`GpuLensFlare`]
+/// uniform buffer, published by the lens pass from the view's lens (all zero,
+/// so disabled, where the view has none).
+#[cfg(feature = "gpu")]
+pub const FLARE_SETTINGS: helio_core::graph::ports::Contract<helio_core::graph::ports::Buffer> =
+    helio_core::graph::ports::Contract::buffer(
+        "lens_flare_settings",
+        helio_core::graph::ports::Layout {
+            id: "helio.lens.flare",
+            stride: std::mem::size_of::<GpuLensFlare>() as u64,
+        },
+    );
 
 /// `LensFlare` in WGSL (`//!use lens_flare`).
 #[cfg(feature = "gpu")]
