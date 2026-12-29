@@ -349,8 +349,11 @@ impl Rig {
 
     /// Frame time for autofocus easing.
     fn set_delta_time(&self, seconds: f32) {
-        self.queue
-            .write_buffer(&self.pass.frame, 0, bytes(&self.pass.limits.frame(seconds)));
+        self.queue.write_buffer(
+            &self.pass.frame,
+            0,
+            bytes(&self.pass.limits.frame(seconds, None)),
+        );
     }
 }
 
@@ -489,6 +492,34 @@ fn an_idle_lens_makes_no_image_and_drops_its_targets() {
         (true, true),
         "the targets come back with a lens"
     );
+}
+
+/// The row the host selected for the view's camera comes before the view id
+/// match, whichever view it names; a disabled one is no selection.
+#[test]
+fn resolve_takes_the_selected_cameras_row_first() {
+    let mut rig = Rig::new();
+    let scene = Scene::new(Scene::checker, |_, _| 3.0);
+    let mut of_view = lens();
+    of_view.f_number = 9.0;
+    let mut on_camera = lens();
+    on_camera.view_id = VIEW + 1;
+    on_camera.f_number = 1.8;
+    let mut disabled = on_camera;
+    disabled.enabled = 0;
+    disabled.f_number = 8.0;
+    let mut resolve = |selected| {
+        rig.queue.write_buffer(
+            &rig.pass.frame,
+            0,
+            bytes(&rig.pass.limits.frame(0.0, selected)),
+        );
+        rig.record(&scene, Some(&[of_view, on_camera, disabled]), None);
+        rig.resolved().f_number
+    };
+    assert_eq!(resolve(None), 9.0);
+    assert_eq!(resolve(Some(1)), 1.8);
+    assert_eq!(resolve(Some(2)), 9.0);
 }
 
 #[test]

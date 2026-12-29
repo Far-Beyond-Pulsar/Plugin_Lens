@@ -64,8 +64,16 @@ impl LensLimits {
     }
 
     /// `Frame` of `lens.wgsl` for a frame of `dt` seconds.
-    pub(crate) fn frame(&self, dt: f32) -> [f32; 4] {
-        [dt, self.max_quality as f32, self.max_coc_px, 0.0]
+    /// The shader's `Frame`: the last word is the camera's own lens row plus
+    /// one (0: none).
+    pub(crate) fn frame(&self, dt: f32, selected: Option<u32>) -> [f32; 4] {
+        let selected = selected.map_or(0, |row| row.wrapping_add(1));
+        [
+            dt,
+            self.max_quality as f32,
+            self.max_coc_px,
+            f32::from_bits(selected),
+        ]
     }
 }
 
@@ -80,7 +88,10 @@ mod tests {
             LensLimits::from_settings(&LENS.defaults()),
             LensLimits::default()
         );
-        assert_eq!(LensLimits::default().frame(0.5), [0.5, 2.0, 128.0, 0.0]);
+        assert_eq!(
+            LensLimits::default().frame(0.5, None),
+            [0.5, 2.0, 128.0, 0.0]
+        );
     }
 
     #[test]
@@ -91,8 +102,8 @@ mod tests {
         ] {
             let changed = LENS.resolve(|k| (k == key).then(|| value.clone()));
             assert_ne!(
-                LensLimits::from_settings(&changed).frame(0.0),
-                LensLimits::default().frame(0.0),
+                LensLimits::from_settings(&changed).frame(0.0, None),
+                LensLimits::default().frame(0.0, None),
                 "`{key}` reaches nothing"
             );
         }

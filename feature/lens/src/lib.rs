@@ -15,7 +15,7 @@ pub mod scene_rows;
 pub use feature::LensFeature;
 
 use helio_core::graph::ports::{
-    Buffer, Contract, Io, Layers, Opt, Port, PortDecl, Ports, Texture, TextureType,
+    Buffer, Contract, Io, Layers, Opt, Port, PortDecl, Ports, Texture, TextureType, Value,
 };
 use helio_core::{
     CommandRecorder, PassContext, PassIo, PortReads, PrepareContext, RenderPass,
@@ -38,6 +38,12 @@ pub use components::LensElementRow;
 pub use components::LensRow;
 pub use components::CAMERA_LENSES;
 pub use components::LENS_ELEMENTS;
+pub use helio_frame_api::view::SelectedRow;
+
+/// The lens row of the camera a view looks through, when its object has one:
+/// taken before the view id match.
+pub const SELECTED_LENS: helio_core::PayloadContract<SelectedRow> =
+    helio_core::PayloadContract::new("lens_selected_row");
 
 pub const OUTPUT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// A `D2Array` of layers, the host's or the bundled ones.
@@ -452,6 +458,9 @@ fn entry(binding: u32, resource: wgpu::BindingResource<'_>) -> wgpu::BindGroupEn
     wgpu::BindGroupEntry { binding, resource }
 }
 
+/// Bytes of the shader's `State`: the autofocus position.
+const STATE_SIZE: u64 = 16;
+
 /// All persistent state is derived GPU machinery: the autofocus position and
 /// the resolved lens. No CPU copy of rows or settings.
 /// The pass's ports.
@@ -466,6 +475,7 @@ pub struct LensPorts {
     masks: Opt<Texture>,
     shapes: Opt<Texture>,
     overrides: Opt<Buffer>,
+    selected: Opt<Value<SelectedRow>>,
     resolved: Port<Buffer>,
     flare_settings: Port<Buffer>,
 }
@@ -495,6 +505,7 @@ impl Ports for LensPorts {
             masks,
             shapes,
             overrides: io.maybe("lens_overrides", helio_lens_api::LENS_OVERRIDES),
+            selected: io.payload(SELECTED_LENS),
             resolved: io.publish("resolved", RESOLVED),
             flare_settings: io.publish("flare_settings", helio_lens_api::FLARE_SETTINGS),
         }
@@ -517,6 +528,8 @@ pub struct LensPass {
     args: wgpu::Buffer,
     /// Autofocus position, persistent between frames.
     state: wgpu::Buffer,
+    /// The camera-cut count of the last frame prepared.
+    cut_count: u32,
     /// This frame's [`ResolvedLens`], published as [`RESOLVED`].
     resolved: wgpu::Buffer,
     /// Frame time in seconds, written in prepare().
@@ -778,7 +791,12 @@ impl LensPass {
                     | wgpu::BufferUsages::COPY_SRC,
             ),
             // Zero: no history, the first autofocus snaps.
-            state: buffer("Lens state", 16, wgpu::BufferUsages::STORAGE),
+            state: buffer(
+                "Lens state",
+                STATE_SIZE,
+                wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            ),
+            cut_count: 0,
             resolved: buffer(
                 "Lens resolved",
                 std::mem::size_of::<ResolvedLens>() as u64,
@@ -789,7 +807,7 @@ impl LensPass {
                 use wgpu::util::DeviceExt as _;
                 device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                     label: Some("Lens frame"),
-                    contents: bytemuck::cast_slice(&LensLimits::default().frame(0.0)),
+                    contents: bytemuck::cast_slice(&LensLimits::default().frame(0.0, None)),
                     usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
                 })
             },
@@ -1202,7 +1220,18 @@ impl RenderPass for LensPass {
         let rows = ctx.rows(self.io.lenses);
         self.liveness.update(ctx.device, ctx.queue, rows.as_ref());
         self.idle = !rows.is_some_and(|handle| self.liveness.maybe_live(&handle));
-        let frame = self.limits.frame(ctx.delta_time.max(0.0));
+        // After a camera cut the autofocus has no position to ease from.
+        let cuts = ctx.camera_data.cut_count();
+        if std::mem::replace(&mut self.cut_count, cuts) != cuts {
+            ctx.queue
+                .write_buffer(&self.state, 0, &[0; STATE_SIZE as usize]);
+        }
+        let view_id = ctx.camera_data.jitter_frame[3].to_bits();
+        let selected = ctx
+            .try_value(self.io.selected)
+            .filter(|selected| selected.view_id == view_id)
+            .map(|selected| selected.row);
+        let frame = self.limits.frame(ctx.delta_time.max(0.0), selected);
         ctx.queue
             .write_buffer(&self.frame, 0, bytemuck::cast_slice(&frame));
         if let Some(bundled) = &mut self.bundled {

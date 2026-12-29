@@ -4,6 +4,7 @@
 use engine_backend::scene::helio_bridge::SceneRowsRegistration;
 use engine_backend::subsystems::render::{
     RenderFeatureRegistration, ViewFieldOfViewRegistration, ViewOverscanRegistration,
+    ViewSelectionRegistration,
 };
 use lens_component::CameraLensComponent;
 use pulsar_settings::overrides::SettingRef;
@@ -47,7 +48,29 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
     p.add(ViewOverscanRegistration {
         origin: p.origin(),
         name: "lens.overscan",
-        overscan: lens_component::camera_lens_view_overscan,
+        overscan: |world, view| {
+            lens_component::camera_lens_view_overscan(world, view.view_id, view.object, view.aspect)
+        },
+    });
+
+    // The lens pass takes the lens on the view's camera before any other.
+    p.add(ViewSelectionRegistration {
+        origin: p.origin(),
+        name: "lens.selection",
+        publish: |world, view, payloads| {
+            let row = view
+                .object
+                .and_then(|object| lens_component::camera_lens_selected_row(world, object));
+            if let Some(row) = row {
+                payloads.insert(
+                    &helio_pass_lens::SELECTED_LENS,
+                    std::sync::Arc::new(helio_pass_lens::SelectedRow {
+                        view_id: view.view_id,
+                        row,
+                    }),
+                );
+            }
+        },
     });
 
     // A lensed view renders the field of view of its focal length on its
@@ -55,8 +78,12 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
     p.add(ViewFieldOfViewRegistration {
         origin: p.origin(),
         name: "lens.field_of_view",
-        field_of_view: lens_component::camera_lens_view_fov,
-        source: lens_component::camera_lens_view_fov_source,
+        field_of_view: |world, view| {
+            lens_component::camera_lens_view_fov(world, view.view_id, view.object, view.aspect)
+        },
+        source: |world, view| {
+            lens_component::camera_lens_view_fov_source(world, view.view_id, view.object)
+        },
         overrides: SettingRef {
             namespace: pulsar_settings::project::rendering::NS,
             owner: pulsar_settings::project::rendering::OWNER,

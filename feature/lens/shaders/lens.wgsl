@@ -123,7 +123,8 @@ struct Frame {
     // (0 to 2) and the largest circle of confusion (pixels).
     max_quality: f32,
     max_coc_px: f32,
-    _pad2: f32,
+    // The row of the lens on the view's camera plus one (0: none).
+    selected: u32,
 }
 
 @group(0) @binding(0) var<storage, read> lenses: array<LensRow>;
@@ -457,7 +458,10 @@ fn cs_resolve(@builtin(local_invocation_index) lid: u32) {
         }
     }
     workgroupBarrier();
-    let index = atomicLoad(&picked_row);
+    var index = atomicLoad(&picked_row);
+    // The lens on the view's own camera comes first.
+    let own = frame.selected - 1u;
+    if frame.selected != 0u && own < rows && lenses[own].enabled != 0u { index = own; }
     let found = index != NO_ROW;
     let row = lenses[select(0u, index, found)];
     let autofocus = found && row.focus_mode == FOCUS_AUTO_POINT;
