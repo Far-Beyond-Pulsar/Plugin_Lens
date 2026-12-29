@@ -10,6 +10,7 @@ use lens_plugin as _;
 use std::sync::Arc;
 
 use engine_backend::scene::{SceneWorldExt, SpawnObject, attachments};
+use engine_backend::subsystems::render::ViewCamera;
 use helio_core::ENTITY_GENERATIONS_KEY;
 use helio_pass_lens::{LensElementRow, LensRow, element_kind};
 use helio_scene_join::{
@@ -17,7 +18,8 @@ use helio_scene_join::{
 };
 use lens_component::{
     CameraLensComponent, LENS_ELEMENT_SLOTS, LensElementKind, LensElementProps, LensPreset,
-    LensProjectionModel, LensRegionShape, camera_lens_view_fov, camera_lens_view_overscan,
+    LensProjectionModel, LensRegionShape, camera_lens_selected_row, camera_lens_view_fov,
+    camera_lens_view_fov_source, camera_lens_view_overscan,
 };
 use pulsar_scenedb::{Entity, SceneDb};
 
@@ -118,6 +120,53 @@ fn camera(scene: &mut SceneDb, lens: CameraLensComponent) -> Entity {
         .spawn_object(SpawnObject::new("camera"))
         .expect("spawn object");
     pulsar_world_registry::attach_value(&mut scene.world, object, lens).unwrap()
+}
+
+/// The editor's view, 3:2: no scene camera, so lenses are matched by view id.
+fn editor_view() -> ViewCamera {
+    ViewCamera {
+        view_id: 0,
+        object: None,
+        aspect: 1.5,
+    }
+}
+
+/// A view looking through a camera takes the lens on that camera's object,
+/// over a lens that names the view, in everything the CPU decides and in the
+/// row it hands the pass; an object without one leaves the view's.
+#[test]
+fn the_lens_on_the_views_camera_wins_over_the_views_lens() {
+    let mut scene = SceneDb::new();
+    let mut wide = CameraLensComponent::default();
+    wide.focal_length_mm = 24.0;
+    let by_view = camera(&mut scene, wide);
+    let mut long = CameraLensComponent::default();
+    long.focal_length_mm = 85.0;
+    long.view_id = 4;
+    let on_camera = camera(&mut scene, long);
+    let object = attachments::owner_of(&scene.world, on_camera).expect("attached");
+    let bare = scene
+        .world
+        .spawn_object(SpawnObject::new("bare camera"))
+        .expect("spawn object");
+
+    let fov = |object| camera_lens_view_fov(&scene.world, 0, object, 1.5);
+    assert_fov(fov(None), fov_y_of(24.0, 1.5));
+    assert_fov(fov(Some(object)), fov_y_of(85.0, 1.5));
+    assert_fov(fov(Some(bare)), fov_y_of(24.0, 1.5));
+    assert_eq!(
+        camera_lens_view_fov_source(&scene.world, 0, Some(object)),
+        Some(on_camera)
+    );
+    assert_eq!(
+        camera_lens_view_fov_source(&scene.world, 0, Some(bare)),
+        Some(by_view)
+    );
+    assert_eq!(
+        camera_lens_selected_row(&scene.world, object),
+        Some(on_camera.index())
+    );
+    assert_eq!(camera_lens_selected_row(&scene.world, bare), None);
 }
 
 #[test]
@@ -246,7 +295,7 @@ fn the_cameras_overscan_is_the_one_the_lens_row_carries() {
         queue,
     };
 
-    let overscan = camera_lens_view_overscan(&scene.world, 0, 1.5);
+    let overscan = camera_lens_view_overscan(&scene.world, 0, None, 1.5);
     assert!(overscan > 1.05 && overscan <= 2.0, "{overscan}");
     let row = gpu.lens(&mut scene, lens);
     assert_eq!(
@@ -267,11 +316,11 @@ fn the_cameras_overscan_is_the_one_the_lens_row_carries() {
     assert!((plain.proj.y_axis.y / wide.proj.y_axis.y - overscan).abs() < 1e-5);
 
     // Another aspect is another view of the same lens: the row follows it.
-    let wider = camera_lens_view_overscan(&scene.world, 0, 16.0 / 9.0);
+    let wider = camera_lens_view_overscan(&scene.world, 0, None, 16.0 / 9.0);
     assert_ne!(wider, overscan);
     assert_eq!(gpu.lens(&mut scene, lens).overscan, wider);
     assert_eq!(
-        camera_lens_view_overscan(&scene.world, 0, 16.0 / 9.0),
+        camera_lens_view_overscan(&scene.world, 0, None, 16.0 / 9.0),
         wider,
         "cached"
     );
@@ -282,7 +331,7 @@ fn the_cameras_overscan_is_the_one_the_lens_row_carries() {
         .get_mut::<CameraLensComponent>(lens)
         .unwrap()
         .focal_length_mm = 50.0;
-    let edited = camera_lens_view_overscan(&scene.world, 0, 16.0 / 9.0);
+    let edited = camera_lens_view_overscan(&scene.world, 0, None, 16.0 / 9.0);
     assert!(
         edited < wider,
         "a longer lens looks less far past the frame"
@@ -290,20 +339,20 @@ fn the_cameras_overscan_is_the_one_the_lens_row_carries() {
     assert_eq!(gpu.lens(&mut scene, lens).overscan, edited);
 
     // A view without a lens, a disabled lens and a lens that is off: no overscan.
-    assert_eq!(camera_lens_view_overscan(&scene.world, 9, 1.5), 1.0);
+    assert_eq!(camera_lens_view_overscan(&scene.world, 9, None, 1.5), 1.0);
     attachments::set_enabled(&mut scene.world, lens, false);
-    assert_eq!(camera_lens_view_overscan(&scene.world, 0, 1.5), 1.0);
+    assert_eq!(camera_lens_view_overscan(&scene.world, 0, None, 1.5), 1.0);
     attachments::set_enabled(&mut scene.world, lens, true);
     scene
         .world
         .get_mut::<CameraLensComponent>(lens)
         .unwrap()
         .enabled = false;
-    assert_eq!(camera_lens_view_overscan(&scene.world, 0, 1.5), 1.0);
+    assert_eq!(camera_lens_view_overscan(&scene.world, 0, None, 1.5), 1.0);
     // A world without a GPU mirror has no lens pass to crop.
     let mut bare = SceneDb::new();
     camera(&mut bare, fisheye_35mm());
-    assert_eq!(camera_lens_view_overscan(&bare.world, 0, 1.5), 1.0);
+    assert_eq!(camera_lens_view_overscan(&bare.world, 0, None, 1.5), 1.0);
 }
 
 /// The vertical field of view of `focal` mm on a 36 mm wide sensor across an
@@ -328,20 +377,19 @@ fn an_enabled_lens_sets_its_views_field_of_view_from_focal_length_and_sensor() {
     let lens = camera(&mut scene, CameraLensComponent::default());
     // 50 mm on 36 x 24: 39.6 degrees across, 27.0 up at 3:2, 22.9 at 16:9.
     assert_fov(
-        camera_lens_view_fov(&scene.world, 0, 1.5),
+        camera_lens_view_fov(&scene.world, 0, None, 1.5),
         fov_y_of(50.0, 1.5),
     );
     assert!((fov_y_of(50.0, 1.5).to_degrees() - 26.9915).abs() < 1.0e-3);
     assert_fov(
-        camera_lens_view_fov(&scene.world, 0, 16.0 / 9.0),
+        camera_lens_view_fov(&scene.world, 0, None, 16.0 / 9.0),
         fov_y_of(50.0, 16.0 / 9.0),
     );
     // Through the engine's registration, as the frame camera reads it.
     assert_fov(
         engine_backend::subsystems::render::helio_renderer::render_features::view_field_of_view(
             &scene.world,
-            0,
-            1.5,
+            &editor_view(),
         ),
         fov_y_of(50.0, 1.5),
     );
@@ -352,7 +400,7 @@ fn an_enabled_lens_sets_its_views_field_of_view_from_focal_length_and_sensor() {
         .unwrap()
         .preset = LensPreset::Portrait85mmF1_4;
     assert_fov(
-        camera_lens_view_fov(&scene.world, 0, 1.5),
+        camera_lens_view_fov(&scene.world, 0, None, 1.5),
         fov_y_of(85.0, 1.5),
     );
     scene
@@ -363,16 +411,16 @@ fn an_enabled_lens_sets_its_views_field_of_view_from_focal_length_and_sensor() {
 
     // No lens for the view, a disabled instance, a lens that is off and a
     // lens that opts out: the camera keeps its own field of view.
-    assert_eq!(camera_lens_view_fov(&scene.world, 9, 1.5), None);
+    assert_eq!(camera_lens_view_fov(&scene.world, 9, None, 1.5), None);
     attachments::set_enabled(&mut scene.world, lens, false);
-    assert_eq!(camera_lens_view_fov(&scene.world, 0, 1.5), None);
+    assert_eq!(camera_lens_view_fov(&scene.world, 0, None, 1.5), None);
     attachments::set_enabled(&mut scene.world, lens, true);
     scene
         .world
         .get_mut::<CameraLensComponent>(lens)
         .unwrap()
         .enabled = false;
-    assert_eq!(camera_lens_view_fov(&scene.world, 0, 1.5), None);
+    assert_eq!(camera_lens_view_fov(&scene.world, 0, None, 1.5), None);
     scene
         .world
         .get_mut::<CameraLensComponent>(lens)
@@ -383,17 +431,16 @@ fn an_enabled_lens_sets_its_views_field_of_view_from_focal_length_and_sensor() {
         .get_mut::<CameraLensComponent>(lens)
         .unwrap()
         .drive_field_of_view = false;
-    assert_eq!(camera_lens_view_fov(&scene.world, 0, 1.5), None);
+    assert_eq!(camera_lens_view_fov(&scene.world, 0, None, 1.5), None);
     assert_eq!(
         engine_backend::subsystems::render::helio_renderer::render_features::view_field_of_view(
             &scene.world,
-            0,
-            1.5,
+            &editor_view(),
         ),
         None
     );
     let bare = SceneDb::new();
-    assert_eq!(camera_lens_view_fov(&bare.world, 0, 1.5), None);
+    assert_eq!(camera_lens_view_fov(&bare.world, 0, None, 1.5), None);
 }
 
 #[test]
@@ -406,14 +453,14 @@ fn the_mirrored_field_of_view_follows_the_aspect_and_edits() {
     let lens = camera(&mut scene, fisheye_35mm());
     engine_backend::scene::ensure_gpu_mirror(&mut scene, Arc::clone(&device), Arc::clone(&queue));
     assert_fov(
-        camera_lens_view_fov(&scene.world, 0, 1.5),
+        camera_lens_view_fov(&scene.world, 0, None, 1.5),
         fov_y_of(35.0, 1.5),
     );
     // The camera's field of view comes first, then the overscan widens it.
-    let overscan = camera_lens_view_overscan(&scene.world, 0, 1.5);
+    let overscan = camera_lens_view_overscan(&scene.world, 0, None, 1.5);
     assert!(overscan > 1.0);
     assert_fov(
-        camera_lens_view_fov(&scene.world, 0, 16.0 / 9.0),
+        camera_lens_view_fov(&scene.world, 0, None, 16.0 / 9.0),
         fov_y_of(35.0, 16.0 / 9.0),
     );
     scene
@@ -422,7 +469,7 @@ fn the_mirrored_field_of_view_follows_the_aspect_and_edits() {
         .unwrap()
         .focal_length_mm = 50.0;
     assert_fov(
-        camera_lens_view_fov(&scene.world, 0, 16.0 / 9.0),
+        camera_lens_view_fov(&scene.world, 0, None, 16.0 / 9.0),
         fov_y_of(50.0, 16.0 / 9.0),
     );
 }
@@ -434,8 +481,10 @@ fn a_driving_lens_names_its_object_and_the_setting_it_overrides() {
     };
     let mut scene = SceneDb::new();
     let lens = camera(&mut scene, CameraLensComponent::default());
-    let drawn = view_optics_field_of_view(&scene.world, 0, 1.5).expect("the lens drives the view");
-    let found = view_field_of_view_override(&scene.world, 0, drawn).expect("an override");
+    let drawn =
+        view_optics_field_of_view(&scene.world, &editor_view()).expect("the lens drives the view");
+    let found =
+        view_field_of_view_override(&scene.world, &editor_view(), drawn).expect("an override");
     assert_eq!(found.object, "camera");
     assert_eq!(found.value, "27.0°");
     assert_eq!(found.setting.owner, "rendering");
@@ -446,7 +495,10 @@ fn a_driving_lens_names_its_object_and_the_setting_it_overrides() {
         .get_mut::<CameraLensComponent>(lens)
         .unwrap()
         .drive_field_of_view = false;
-    assert_eq!(view_field_of_view_override(&scene.world, 0, drawn), None);
+    assert_eq!(
+        view_field_of_view_override(&scene.world, &editor_view(), drawn),
+        None
+    );
 }
 
 #[test]

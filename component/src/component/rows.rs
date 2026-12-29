@@ -694,16 +694,44 @@ fn view_optics_of(row: &LensRow, elements: &[LensElementRow], aspect: f32) -> Vi
     }
 }
 
-/// The lens of render view `view_id`, as the pass reads it: the lowest
-/// enabled row of the view, with that row.
+/// The enabled lens on `object` itself (the lowest row, were there several):
+/// the lens of a view whose camera is on it, whatever `view_id` it names.
+fn object_lens(
+    world: &pulsar_scenedb::World,
+    object: pulsar_scenedb::Entity,
+) -> Option<(pulsar_scenedb::Entity, &CameraLensComponent)> {
+    pulsar_scene_model::attachments::enabled_components_of::<CameraLensComponent>(world, object)
+        .into_iter()
+        .filter(|(_, lens)| lens.enabled)
+        .min_by_key(|(instance, _)| instance.index())
+}
+
+/// The lens of render view `view_id` looking through the camera on `object`,
+/// with its row: the object's own, else the lowest enabled row of the view.
+/// The pass picks the same one ([`camera_lens_selected_row`] tells it).
 fn view_lens(
     world: &pulsar_scenedb::World,
     view_id: u32,
+    object: Option<pulsar_scenedb::Entity>,
 ) -> Option<(pulsar_scenedb::Entity, &CameraLensComponent)> {
-    pulsar_scene_model::attachments::enabled_components::<CameraLensComponent>(world)
-        .filter(|(_, _, lens)| lens.enabled && lens.view_id == view_id)
-        .min_by_key(|(instance, _, _)| instance.index())
-        .map(|(instance, _, lens)| (instance, lens))
+    object
+        .and_then(|object| object_lens(world, object))
+        .or_else(|| {
+            pulsar_scene_model::attachments::enabled_components::<CameraLensComponent>(world)
+                .filter(|(_, _, lens)| lens.enabled && lens.view_id == view_id)
+                .min_by_key(|(instance, _, _)| instance.index())
+                .map(|(instance, _, lens)| (instance, lens))
+        })
+}
+
+/// The `camera_lenses` row of the lens on `object` (the view's camera), for
+/// the pass to take before its `view_id` match; `None` where the object has
+/// no enabled lens.
+pub fn camera_lens_selected_row(
+    world: &pulsar_scenedb::World,
+    object: pulsar_scenedb::Entity,
+) -> Option<u32> {
+    object_lens(world, object).map(|(instance, _)| instance.index())
 }
 
 /// The lens instance that sets the field of view of render view `view_id`:
@@ -711,8 +739,9 @@ fn view_lens(
 pub fn camera_lens_view_fov_source(
     world: &pulsar_scenedb::World,
     view_id: u32,
+    object: Option<pulsar_scenedb::Entity>,
 ) -> Option<pulsar_scenedb::Entity> {
-    view_lens(world, view_id)
+    view_lens(world, view_id, object)
         .filter(|(_, lens)| lens.drive_field_of_view)
         .map(|(instance, _)| instance)
 }
@@ -779,11 +808,16 @@ fn mirrored_view_optics(
 /// the row is rewritten when the aspect changes. Renderers that share a view
 /// id and a world but not an aspect (an editor viewport and a play-in-editor
 /// window) take turns: each must call it right before its own frame.
-pub fn camera_lens_view_overscan(world: &pulsar_scenedb::World, view_id: u32, aspect: f32) -> f32 {
+pub fn camera_lens_view_overscan(
+    world: &pulsar_scenedb::World,
+    view_id: u32,
+    object: Option<pulsar_scenedb::Entity>,
+    aspect: f32,
+) -> f32 {
     let Some(mirror) = world.gpu_mirror() else {
         return 1.0;
     };
-    let Some((row, lens)) = view_lens(world, view_id) else {
+    let Some((row, lens)) = view_lens(world, view_id, object) else {
         return 1.0;
     };
     mirrored_view_optics(mirror, row.index(), lens, usable_aspect(aspect))
@@ -808,9 +842,10 @@ pub fn camera_lens_view_overscan(world: &pulsar_scenedb::World, view_id: u32, as
 pub fn camera_lens_view_fov(
     world: &pulsar_scenedb::World,
     view_id: u32,
+    object: Option<pulsar_scenedb::Entity>,
     aspect: f32,
 ) -> Option<f32> {
-    let (row, lens) = view_lens(world, view_id)?;
+    let (row, lens) = view_lens(world, view_id, object)?;
     if !lens.drive_field_of_view {
         return None;
     }

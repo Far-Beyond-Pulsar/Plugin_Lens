@@ -9,7 +9,9 @@
 //!
 //! Like `CameraPostProcessComponent`, the authored value derives its GPU
 //! rows on every insert, write, removal and replay, matched to a render view
-//! by `view_id` (the editor viewport is view 0):
+//! by the view's camera (the lens on the object of the scene camera a view
+//! looks through is that view's) and otherwise by `view_id` (the editor
+//! viewport is view 0):
 //!
 //! - [`CameraLensSourceRow`] (`camera_lens_sources`), at the instance
 //!   entity's row: the pass's [`LensRow`] row, bit for bit. The
@@ -1800,8 +1802,9 @@ pub const LENS_PRESETS: &[LensPresetData] = &[
 pub struct CameraLensComponent {
     #[property(category = "Camera")]
     pub enabled: bool,
-    /// Render view this lens belongs to (the editor viewport is view 0);
-    /// independent of any editor camera type.
+    /// Render view this lens belongs to (the editor viewport is view 0) when
+    /// the view's camera brings no lens: a lens on the object of the camera a
+    /// view looks through is that view's, whatever this says.
     #[property(category = "Camera")]
     pub view_id: u32,
     /// The view renders the field of view of the focal length on the sensor
