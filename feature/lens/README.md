@@ -97,8 +97,12 @@ region edge (the region is tested at 50% coverage). `LensComponent` is unchanged
 | `OBSTRUCTION` | Central obstruction radius ratio: mirror-lens donut bokeh |
 
 **Energy.** The shape is normalised by its area as a fraction of the circle
-(integrated per gather pixel with 96 samples) and the profile by its mean over
-the shape on each side of the focus. A pupil change reshapes and redistributes
+(integrated with 96 samples) and the profile by its mean over
+the shape on each side of the focus. The pixels of a tile share the integral:
+one for a pupil that is the same across the field, one at each corner of the
+tile, interpolated inside it, for one that changes with the field (cat's eye,
+swirl, a prescription's footprint). With an element limited to a region a tile
+can hold two pupils, and each pixel integrates its own. A pupil change reshapes and redistributes
 the light of a defocused source but does not change the frame's exposure: the
 energy test holds at the phase-1 tolerance for every variant.
 
@@ -521,8 +525,14 @@ Autofocus averages a grid of depth taps in dioptres, eases in dioptres at
 
 ## Stages
 
-All dispatches are sized on the GPU by `cs_resolve`, so a view with no lens costs
-one workgroup and a copy, with no CPU readback.
+All dispatches are sized on the GPU by `cs_resolve`. While no row enables a
+lens (`SceneBufferLiveness`, read back when the rows change) only `cs_resolve`
+runs: the pass's output is its input's own view (`Io::may_forward`) and it drops its targets (80 MiB at
+2093x1153) after `helio_core::gpu_cache::KEEP_FRAMES` such frames. A view
+without a lens while another view has one costs that workgroup and a copy.
+
+The stages are timed as `Lens: focus` (2 and 3), `Lens: defocus` (4 and 5),
+`Lens: composite` and `Lens: filters` (7).
 
 1. `cs_resolve`: matches the row, runs autofocus, scans the stack for the
    stages it needs (`map_flags`), measures the ray map's `required_overscan` on
@@ -532,8 +542,10 @@ one workgroup and a copy, with no CPU readback.
    ray map's local magnification; depth is read with a nearest-of-footprint
    fetch when it is rendered below the image's size.
 3. `cs_tiles`, `cs_dilate`: 16x16 tile extents of the circles, widened by every
-   circle that reaches the tile, bounding each pixel's gather radius and
-   skipping the near field where there is none.
+   circle that reaches the tile, bounding each pixel's gather radius,
+   skipping the near field where there is none, and the whole gather where
+   every circle is at most a pixel across (the composite keeps such pixels
+   as they are).
 4. `cs_prefilter`: half-resolution colour and circles; a block with a near-field
    pixel takes the near class.
 5. `cs_gather`: scatter-as-gather. Each source spreads its radiance over a disc of
