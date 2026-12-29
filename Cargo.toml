@@ -22,9 +22,10 @@ gpu = [
 dll = ["editor", "dep:plugin_editor_api", "plugin_editor_api/editor", "plugin_editor_api/shared-dylibs"]
 # The inspector's editor of the element stack (a reflected list). Hosts
 # turn it on with the rest of the installed set's editor registrations.
-editor = ["gpu", "dep:ui_common"]
+editor = ["gpu", "dep:ui_common", "dep:rust-i18n"]
 
 [dependencies]
+rust-i18n = { workspace = true, optional = true }
 # The plugin library's editor plugin entry point (feature `dll`).
 plugin_editor_api = { workspace = true, optional = true }
 # The plugin gate and the registrations' collection.
