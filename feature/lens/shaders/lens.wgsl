@@ -2144,12 +2144,17 @@ fn defocus_scale(s: vec2<f32>, ctx: MapCtx) -> f32 {
     let h = 2.0e-3;
     var det = 1.0;
     for (var i = 0u; i < 4u; i++) {
-        let m = ray_map(q, 0.0, NO_ROW, NO_COPY, ctx);
-        let jx = (ray_map(q + vec2(h, 0.0), 0.0, NO_ROW, NO_COPY, ctx) - ray_map(q - vec2(h, 0.0), 0.0, NO_ROW, NO_COPY, ctx)) / (2.0 * h);
-        let jy = (ray_map(q + vec2(0.0, h), 0.0, NO_ROW, NO_COPY, ctx) - ray_map(q - vec2(0.0, h), 0.0, NO_ROW, NO_COPY, ctx)) / (2.0 * h);
+        // The map at `q` and a step either way along each axis, in a loop: a
+        // driver writes the whole map out at every place that calls it.
+        var m: array<vec2<f32>, 5>;
+        for (var k = 0u; k < 5u; k++) {
+            m[k] = ray_map(q + h * vec2(f32(i32(k == 1u) - i32(k == 2u)), f32(i32(k == 3u) - i32(k == 4u))), 0.0, NO_ROW, NO_COPY, ctx);
+        }
+        let jx = (m[1] - m[2]) / (2.0 * h);
+        let jy = (m[3] - m[4]) / (2.0 * h);
         det = jx.x * jy.y - jy.x * jx.y;
         if abs(det) < 1.0e-4 { break; }
-        let f = m - s;
+        let f = m[0] - s;
         q -= clamp(vec2(jy.y * f.x - jy.x * f.y, jx.x * f.y - jx.y * f.x) / det, vec2(-0.25), vec2(0.25));
     }
     let scale = sqrt(abs(det));
@@ -2388,16 +2393,25 @@ fn mapped_color(q: vec2<f32>, ctx: MapCtx, size: vec2<u32>) -> vec3<f32> {
         }
     }
     let prism = find_prism(q, ctx);
-    if prism.index == NO_ROW {
-        return spectral_color(q, NO_ROW, NO_COPY, ctx, n, &ts, &ws, aspect);
+    var e: ElementRow;
+    var count = 0u;
+    if prism.index != NO_ROW {
+        e = element_at(ctx.first + prism.index);
+        count = prism_count(e);
     }
-    let e = element_at(ctx.first + prism.index);
+    // The prism's copies, then the image beside it where the prism does not
+    // cover all: one loop, as in `defocus_scale`.
     var copies = vec3(0.0);
-    for (var c = 0u; c < prism_count(e); c++) {
-        copies += prism_weight(e, c) * spectral_color(q, prism.index, c, ctx, n, &ts, &ws, aspect);
+    var plain = vec3(0.0);
+    for (var c = 0u; c <= count; c++) {
+        let through = c < count;
+        if !through && prism.index != NO_ROW && prism.weight >= 1.0 { return copies; }
+        let seen = spectral_color(q, select(NO_ROW, prism.index, through), select(NO_COPY, c, through),
+            ctx, n, &ts, &ws, aspect);
+        if through { copies += prism_weight(e, c) * seen; } else { plain = seen; }
     }
-    if prism.weight >= 1.0 { return copies; }
-    return mix(spectral_color(q, NO_ROW, NO_COPY, ctx, n, &ts, &ws, aspect), copies, prism.weight);
+    if prism.index == NO_ROW { return plain; }
+    return mix(plain, copies, prism.weight);
 }
 
 @compute @workgroup_size(8, 8)
