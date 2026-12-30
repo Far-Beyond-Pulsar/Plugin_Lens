@@ -3,6 +3,7 @@
 //! machine that cannot afford them. What a lens is stays on its components.
 
 use helio_settings::{choice, number, pick, Group, Resolved};
+use helio_settings::{following, quality_preset};
 
 /// The lens's limits. A host lists it with its other settings groups.
 pub static LENS: Group = Group {
@@ -10,7 +11,7 @@ pub static LENS: Group = Group {
     title: "Camera Lens",
     description: "Limits on depth of field cost",
     settings: &[
-        pick(
+        following(quality_preset!(Text: "0", "1", "2", "2"), pick(
             "dof_quality_limit",
             "Depth of Field Quality Limit",
             "Depth of Field",
@@ -22,8 +23,8 @@ pub static LENS: Group = Group {
             "2",
             "The highest depth of field quality any camera's lens uses; a lens asking for less \
              keeps its own",
-        ),
-        number(
+        )),
+        following(quality_preset!(Number: 32.0, 64.0, 128.0, 128.0), number(
             "max_blur_px",
             "Max Blur Size (pixels)",
             "Depth of Field",
@@ -31,7 +32,7 @@ pub static LENS: Group = Group {
             128.0,
             "The largest circle of confusion any lens blurs to: smaller costs less and blurs \
              the farthest out of focus less",
-        ),
+        )),
     ],
 };
 
