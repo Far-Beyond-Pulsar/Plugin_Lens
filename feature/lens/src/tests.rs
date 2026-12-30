@@ -1908,7 +1908,7 @@ mod prescription;
 fn a_lens_asks_for_frames_until_the_bundled_lenses_are_traced_and_uploaded() {
     let mut rig = Rig::new();
     assert!(!rig.pass.needs_frame(), "no bundled resources to wait for");
-    rig.pass = LensPass::new(&rig.device, SIZE, SIZE).with_bundled_resources();
+    rig.pass = LensPass::new(&rig.device).with_bundled_resources();
     assert!(rig.pass.needs_frame());
     bundled_bakes();
     let bundled = rig.pass.bundled.as_mut().expect("asked for");
