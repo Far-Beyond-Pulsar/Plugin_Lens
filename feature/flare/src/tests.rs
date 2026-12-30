@@ -466,6 +466,11 @@ fn starburst_spikes_are_perpendicular_to_the_iris_blades() {
 
 /// Camera at the origin looking down -Z, square aspect, 45 degree FOV.
 fn camera_buffer(device: &wgpu::Device) -> wgpu::Buffer {
+    camera_buffer_at(device, 0)
+}
+
+/// [`camera_buffer`] with a pre-exposure of `ev` stops.
+fn camera_buffer_at(device: &wgpu::Device, ev: i32) -> wgpu::Buffer {
     let projection = helio_core::depth::perspective(std::f32::consts::FRAC_PI_4, 1.0, 0.1);
     let camera = helio_core::GpuCameraUniforms::new(
         glam::Mat4::IDENTITY,
@@ -476,7 +481,8 @@ fn camera_buffer(device: &wgpu::Device) -> wgpu::Buffer {
         0,
         [0.0; 2],
         projection,
-    );
+    )
+    .with_pre_exposure_ev(ev);
     let bytes = [bytemuck::bytes_of(&camera), bytemuck::bytes_of(&camera)].concat();
     device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: Some("lens test camera"),
@@ -606,7 +612,7 @@ fn response_fades_in_and_out_instead_of_popping() {
     queue.write_buffer(
         &pass.temporal_params,
         0,
-        bytemuck::cast_slice(&[1.0f32 / 60.0, 1.0, 0.0, 0.0]),
+        bytemuck::cast_slice(&[1.0f32 / 60.0, 1.0, 1.0, 0.0]),
     );
     let lit = image(&device, &queue, &[(64, 64, 2000.0)]);
     let dark = image(&device, &queue, &[]);
@@ -659,6 +665,51 @@ fn response_fades_in_and_out_instead_of_popping() {
     );
 }
 
+/// A step of the pre-exposure scales the scene colour and the history the same,
+/// and the threshold is the light's: the lens shows no step.
+#[test]
+fn a_step_of_the_pre_exposure_leaves_the_response_as_it_was() {
+    let (device, queue, _serial) = gpu();
+    let mut pass = LensFlarePass::new_hdr(&device, SIZE, SIZE);
+    let lens = uniforms(
+        &device,
+        GpuLensFlare {
+            response_time: 0.06,
+            threshold: 500.0,
+            ..isolated("glare")
+        },
+    );
+    let mut frame = |ev: i32, stepped_by: i32| {
+        let scale = (ev as f32).exp2();
+        queue.write_buffer(
+            &pass.temporal_params,
+            0,
+            bytemuck::cast_slice(&[1.0f32 / 60.0, 1.0, (stepped_by as f32).exp2(), 0.0]),
+        );
+        let camera = camera_buffer_at(&device, ev);
+        let input = image(&device, &queue, &[(64, 64, 2000.0 * scale)]);
+        let optics = OpticsInputs {
+            camera: Some(&camera),
+            ..Default::default()
+        };
+        let response = run_with(
+            &device,
+            &queue,
+            &mut pass,
+            Some(&input),
+            Some(&lens),
+            optics,
+        );
+        total(&response) / scale
+    };
+    let settled = (0..30).map(|_| frame(0, 0)).last().unwrap();
+    assert!(settled > 0.0);
+    for (ev, stepped_by) in [(-4, -4), (-4, 0), (2, 6), (0, -2)] {
+        let now = frame(ev, stepped_by);
+        assert!((now / settled - 1.0).abs() < 0.01, "{ev}: {now}, {settled}");
+    }
+}
+
 #[test]
 fn source_history_follows_the_camera_instead_of_trailing() {
     let (device, queue, _serial) = gpu();
@@ -666,7 +717,7 @@ fn source_history_follows_the_camera_instead_of_trailing() {
     queue.write_buffer(
         &pass.temporal_params,
         0,
-        bytemuck::cast_slice(&[1.0f32 / 60.0, 1.0, 0.0, 0.0]),
+        bytemuck::cast_slice(&[1.0f32 / 60.0, 1.0, 1.0, 0.0]),
     );
     let lens = uniforms(
         &device,
@@ -821,7 +872,7 @@ fn sky_history_reprojects_as_directions() {
         queue.write_buffer(
             &pass.temporal_params,
             0,
-            bytemuck::cast_slice(&[1.0f32 / 60.0, 1.0, 0.0, 0.0]),
+            bytemuck::cast_slice(&[1.0f32 / 60.0, 1.0, 1.0, 0.0]),
         );
         let mut response = Vec::new();
         for _ in 0..30 {

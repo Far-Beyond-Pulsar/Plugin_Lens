@@ -34,8 +34,9 @@ const LEVELS: u32 = 5u;
 @group(0) @binding(1) var source: texture_2d<f32>;
 @group(0) @binding(2) var destination: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(3) var<storage, read_write> dispatch: array<u32, 15>;
-// Temporal response only: last frame's output and the frame time.
-struct Temporal { dt: f32, valid: f32, _pad: vec2<f32> }
+// Temporal response only: last frame's output, the frame time, and what brings
+// that output's pre-exposure to this frame's.
+struct Temporal { dt: f32, valid: f32, history_scale: f32, _pad: f32 }
 @group(0) @binding(4) var history: texture_2d<f32>;
 @group(0) @binding(5) var<uniform> temporal: Temporal;
 
@@ -208,8 +209,10 @@ fn cs_downsample(@builtin(global_invocation_id) id: vec3<u32>) {
 // Threshold is a scene-linear radiance selector, not tone mapping. Zero
 // threshold/knee is a linear optical operator: every photon scatters, so
 // sources fade in and out smoothly instead of switching at a cutoff.
+// `c` is the scene colour's, and so is what every later stage holds: light
+// times the view's pre-exposure.
 fn extract(c: vec3<f32>) -> vec3<f32> {
-    let y = luminance(c);
+    let y = luminance(helio_scene_light(c, cameras[0].view_info.z));
     let threshold = bounded(flare.threshold, 0.0, HALF_MAX, 0.0);
     if threshold <= 0.0 { return c; }
     let knee = threshold * bounded(flare.soft_knee, 0.0, 1.0, 0.0);
@@ -357,7 +360,8 @@ fn cs_sources(@builtin(local_invocation_index) lid: u32) {
         if weight * luminance(energy) <= 1e-6 { continue; }
         let slot = atomicAdd(&sources.count, 1u);
         if slot < MAX_SOURCES {
-            sources.items[slot] = LensSource(uv, 1.0 / size.x, weight, energy, 0.0);
+            let stored = energy * helio_pre_exposure(camera.view_info.z);
+            sources.items[slot] = LensSource(uv, 1.0 / size.x, weight, stored, 0.0);
         }
     }
 }
@@ -669,7 +673,7 @@ fn cs_temporal(@builtin(global_invocation_id) id: vec3<u32>) {
         let prev = camera.prev_view_proj * point;
         let prev_uv = helio_ndc_to_uv(prev.xy / prev.w);
         if prev.w > 1e-6 && all(prev_uv >= vec2(0.0)) && all(prev_uv <= vec2(1.0)) {
-            previous = history_bilinear(prev_uv);
+            previous = history_bilinear(prev_uv) * temporal.history_scale;
         }
         // Light arriving from outside last frame's view has black history, so a
         // source entering the frame fades in as well.
