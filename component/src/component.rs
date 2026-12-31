@@ -1794,7 +1794,14 @@ pub const LENS_PRESETS: &[LensPresetData] = &[
 ];
 
 /// A camera's lens (authored).
-#[engine_class(category = "Rendering", clone, debug, serialize, deserialize, version = 2)]
+#[engine_class(
+    category = "Rendering",
+    clone,
+    debug,
+    serialize,
+    deserialize,
+    version = 2
+)]
 #[category("Camera", category_color = "#3AA0FF")]
 #[category("Optics", category_color = "#E0B040")]
 #[category("Focus", category_color = "#50C878")]
