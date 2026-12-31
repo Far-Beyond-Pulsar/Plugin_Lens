@@ -16,7 +16,7 @@ pub struct LensComponent {
     pub view_id: u32,
     #[gpu]
     pub enabled: u32,
-    /// `FOCUS_MANUAL` or `FOCUS_AUTO_POINT`.
+    /// `FOCUS_MANUAL`, `FOCUS_AUTO_POINT` or `FOCUS_ON_TARGET`.
     #[gpu]
     pub focus_mode: u32,
     /// 0 economical, 1 high (more gather taps), 2 ultra. Also the number of

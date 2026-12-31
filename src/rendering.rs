@@ -4,7 +4,7 @@
 use engine_backend::scene::helio_bridge::SceneRowsRegistration;
 use engine_backend::subsystems::render::{
     RenderFeatureRegistration, ViewFieldOfViewRegistration, ViewOverscanRegistration,
-    ViewSelectionRegistration,
+    ViewRayMapRegistration, ViewSelectionRegistration,
 };
 use lens_component::CameraLensComponent;
 use pulsar_settings::overrides::SettingRef;
@@ -53,7 +53,23 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
         },
     });
 
-    // The lens pass takes the lens on the view's camera before any other.
+    // What is picked under a place of the picture is what the lens shows there.
+    p.add(ViewRayMapRegistration {
+        origin: p.origin(),
+        name: "lens.ray_map",
+        ray_map: |world, view| {
+            let map = lens_component::camera_lens_view_ray_map(
+                world,
+                view.view_id,
+                view.object,
+                view.aspect,
+            )?;
+            Some(std::sync::Arc::new(map))
+        },
+    });
+
+    // The lens pass takes the lens on the view's camera before any other, and
+    // focuses on the object it names.
     p.add(ViewSelectionRegistration {
         origin: p.origin(),
         name: "lens.selection",
@@ -67,6 +83,22 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
                     std::sync::Arc::new(helio_pass_lens::SelectedRow {
                         view_id: view.view_id,
                         row,
+                    }),
+                );
+            }
+            let target = lens_component::camera_lens_focus_target(
+                world,
+                view.view_id,
+                view.object,
+                view.eye,
+                view.forward,
+            );
+            if let Some(distance_m) = target {
+                payloads.insert(
+                    &helio_pass_lens::FOCUS_TARGET,
+                    std::sync::Arc::new(helio_pass_lens::FocusTarget {
+                        view_id: view.view_id,
+                        distance_m,
                     }),
                 );
             }

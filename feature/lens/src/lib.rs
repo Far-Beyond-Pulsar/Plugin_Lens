@@ -45,6 +45,20 @@ pub use helio_frame_api::view::SelectedRow;
 pub const SELECTED_LENS: helio_core::PayloadContract<SelectedRow> =
     helio_core::PayloadContract::new("lens_selected_row");
 
+/// How far ahead of a view's camera the thing is that its lens focuses on
+/// ([`FOCUS_ON_TARGET`]). A host publishes it for each frame in which there is
+/// one before the camera.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FocusTarget {
+    pub view_id: u32,
+    /// Metres along the view.
+    pub distance_m: f32,
+}
+
+/// The view's [`FocusTarget`].
+pub const FOCUS_TARGET: helio_core::PayloadContract<FocusTarget> =
+    helio_core::PayloadContract::new("lens_focus_target");
+
 pub const OUTPUT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// A `D2Array` of layers, the host's or the bundled ones.
 const fn layered(name: &'static str, format: wgpu::TextureFormat) -> Contract<Texture> {
@@ -476,6 +490,7 @@ pub struct LensPorts {
     shapes: Opt<Texture>,
     overrides: Opt<Buffer>,
     selected: Opt<Value<SelectedRow>>,
+    focus_target: Opt<Value<FocusTarget>>,
     resolved: Port<Buffer>,
     flare_settings: Port<Buffer>,
 }
@@ -506,6 +521,7 @@ impl Ports for LensPorts {
             shapes,
             overrides: io.maybe("lens_overrides", helio_lens_api::LENS_OVERRIDES),
             selected: io.payload(SELECTED_LENS),
+            focus_target: io.payload(FOCUS_TARGET),
             resolved: io.publish("resolved", RESOLVED),
             flare_settings: io.publish("flare_settings", helio_lens_api::FLARE_SETTINGS),
         }
@@ -807,7 +823,7 @@ impl LensPass {
                 use wgpu::util::DeviceExt as _;
                 device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                     label: Some("Lens frame"),
-                    contents: bytemuck::cast_slice(&LensLimits::default().frame(0.0, None)),
+                    contents: bytemuck::cast_slice(&LensLimits::default().frame(0.0, None, None)),
                     usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
                 })
             },
@@ -1231,7 +1247,11 @@ impl RenderPass for LensPass {
             .try_value(self.io.selected)
             .filter(|selected| selected.view_id == view_id)
             .map(|selected| selected.row);
-        let frame = self.limits.frame(ctx.delta_time.max(0.0), selected);
+        let target = ctx
+            .try_value(self.io.focus_target)
+            .filter(|target| target.view_id == view_id)
+            .map(|target| target.distance_m);
+        let frame = self.limits.frame(ctx.delta_time.max(0.0), selected, target);
         ctx.queue
             .write_buffer(&self.frame, 0, bytemuck::cast_slice(&frame));
         if let Some(bundled) = &mut self.bundled {

@@ -2,15 +2,17 @@
 
 use super::*;
 
-use helio_pass_lens::ray_map::{applied_overscan, field_of_view_y};
+use helio_pass_lens::ray_map::{RayMap, applied_overscan, field_of_view_y};
 use helio_pass_lens::{
-    BundledLens, FOCUS_AUTO_POINT, FOCUS_MANUAL, LensElementRow, LensRegion, LensRow,
-    MAX_LENS_ELEMENTS, ProjectionModel, bundled_rays, element_kind, user,
+    BundledLens, FOCUS_AUTO_POINT, FOCUS_MANUAL, FOCUS_ON_TARGET, LensElementRow, LensRegion,
+    LensRow, MAX_LENS_ELEMENTS, ProjectionModel, bundled_rays, element_kind, user,
 };
+use pulsar_scene_model::hierarchy_transform::world_matrix_of;
+use pulsar_scene_model::object_ref::NamedObject;
 use pulsar_scenedb::gpu::{GpuMirrorHandle, SceneGpuStore};
 use pulsar_scenedb_derive::SceneStore;
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 const _: () = assert!(LENS_ELEMENT_SLOTS as u32 <= MAX_LENS_ELEMENTS);
 
@@ -532,6 +534,7 @@ impl CameraLensComponent {
         row.focus_mode = match lens.focus_mode {
             LensFocusMode::Manual => FOCUS_MANUAL,
             LensFocusMode::AutoPoint => FOCUS_AUTO_POINT,
+            LensFocusMode::Object => FOCUS_ON_TARGET,
         };
         row.quality = match lens.quality {
             LensGatherQuality::Economical => 0,
@@ -576,10 +579,12 @@ struct ElementBlocks {
     by_lens_row: HashMap<u32, u32>,
     /// By lens row: what its row was last derived with.
     optics: HashMap<u32, ViewOptics>,
+    /// By lens row: the object its lens last focused on.
+    targets: HashMap<u32, NamedObject>,
 }
 
 /// What a lens asks of its view's camera, for one image aspect.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 struct ViewOptics {
     /// Image width over height these were derived for.
     aspect: f32,
@@ -587,6 +592,9 @@ struct ViewOptics {
     overscan: f32,
     /// [`field_of_view_y`]: the vertical field of view, radians.
     fov_y: f32,
+    /// Where each place of the image looks; `None` for a lens that bends
+    /// nothing and needs no overscan.
+    ray_map: Option<Arc<RayMap>>,
 }
 
 impl ElementBlocks {
@@ -605,6 +613,7 @@ impl ElementBlocks {
 
     fn release(&mut self, lens_row: u32) -> Option<u32> {
         self.optics.remove(&lens_row);
+        self.targets.remove(&lens_row);
         let block = self.by_lens_row.remove(&lens_row)?;
         self.free.push(block);
         Some(block)
@@ -687,11 +696,22 @@ fn view_optics_of(row: &LensRow, elements: &[LensElementRow], aspect: f32) -> Vi
     } else {
         &[]
     };
+    let overscan = applied_overscan(row, elements, aspect, rays);
     ViewOptics {
         aspect,
-        overscan: applied_overscan(row, elements, aspect, rays),
+        overscan,
         fov_y: field_of_view_y(row, elements, aspect, rays),
+        ray_map: (row.enabled != 0 && (overscan > 1.0 || elements.iter().any(bends)))
+            .then(|| Arc::new(RayMap::with_rays(row, elements, aspect, rays))),
     }
+}
+
+/// Whether an element moves what the image shows. A prism does not here: it
+/// shows several copies, and what is picked is the scene behind them.
+fn bends(element: &LensElementRow) -> bool {
+    (element_kind::PROJECTION..=element_kind::DOME_PORT).contains(&element.kind)
+        && element.kind != element_kind::PRISM
+        || element.kind == element_kind::PRESCRIPTION
 }
 
 /// The enabled lens on `object` itself (the lowest row, were there several):
@@ -734,6 +754,38 @@ pub fn camera_lens_selected_row(
     object_lens(world, object).map(|(instance, _)| instance.index())
 }
 
+/// How far ahead of a view at `eye` looking along `forward` the object is that
+/// the lens of render view `view_id` focuses on, in metres. `None` for a lens
+/// with another focus mode, with a target that is not there (it is gone, or
+/// was never named) or that is behind the view, and on a world with no GPU
+/// mirror.
+pub fn camera_lens_focus_target(
+    world: &pulsar_scenedb::World,
+    view_id: u32,
+    object: Option<pulsar_scenedb::Entity>,
+    eye: glam::DVec3,
+    forward: glam::Vec3,
+) -> Option<f32> {
+    /// A target nothing has the name of is looked for again after so many
+    /// frames, as if each took this long.
+    const FRAME: f32 = 1.0 / 60.0;
+    let (row, lens) = view_lens(world, view_id, object)?;
+    if lens.focus_mode != LensFocusMode::Object {
+        return None;
+    }
+    let mirror = world.gpu_mirror()?;
+    let target = with_blocks(mirror, |blocks| {
+        blocks
+            .targets
+            .entry(row.index())
+            .or_default()
+            .find(world, &lens.focus_target, FRAME)
+    })?;
+    let away = world_matrix_of(world, target)?.w_axis.truncate() - eye;
+    let distance = away.dot(forward.normalize_or_zero().as_dvec3()) as f32;
+    (distance > 0.0).then_some(distance)
+}
+
 /// The lens instance that sets the field of view of render view `view_id`:
 /// the view's lens, unless it opts out (`drive_field_of_view` off).
 pub fn camera_lens_view_fov_source(
@@ -770,19 +822,24 @@ fn mirrored_view_optics(
     lens: &CameraLensComponent,
     aspect: f32,
 ) -> Option<ViewOptics> {
-    let cached = |blocks: &mut ElementBlocks| blocks.optics.get(&row).copied();
+    let cached = |blocks: &mut ElementBlocks| blocks.optics.get(&row).cloned();
     if let Some(optics) = with_blocks(mirror, cached) {
         if optics.aspect == aspect {
             return Some(optics);
         }
     }
     with_blocks(mirror, |blocks| {
-        let optics = blocks.optics.get(&row).copied().unwrap_or(ViewOptics {
-            aspect,
-            overscan: 1.0,
-            fov_y: 0.0,
-        });
-        blocks.optics.insert(row, ViewOptics { aspect, ..optics });
+        // The dispatch derives the rest again for this aspect.
+        blocks
+            .optics
+            .entry(row)
+            .or_insert(ViewOptics {
+                aspect,
+                overscan: 1.0,
+                fov_y: 0.0,
+                ray_map: None,
+            })
+            .aspect = aspect;
     });
     camera_lens_dispatch(
         mirror,
@@ -858,6 +915,31 @@ pub fn camera_lens_view_fov(
         }
     };
     (optics.fov_y.is_finite() && optics.fov_y > 0.0).then_some(optics.fov_y)
+}
+
+/// How the lens of render view `view_id` bends an image of the given width over
+/// height: from a place in the image to the place in the straight image shown
+/// there (both 0 to 1 from the top left), for the middle of the spectrum.
+/// `None` for a view without an enabled lens, with one that bends nothing, or
+/// on a world with no GPU mirror (nothing draws it).
+///
+/// It is the CPU twin of what the pass draws, with the same exceptions as
+/// [`camera_lens_view_overscan`]: a project's own prescriptions and ray maps
+/// and the breathing of an autofocusing lens exist only on the GPU.
+pub fn camera_lens_view_ray_map(
+    world: &pulsar_scenedb::World,
+    view_id: u32,
+    object: Option<pulsar_scenedb::Entity>,
+    aspect: f32,
+) -> Option<impl Fn([f32; 2]) -> [f32; 2] + Send + Sync + use<>> {
+    let mirror = world.gpu_mirror()?;
+    let (row, lens) = view_lens(world, view_id, object)?;
+    let aspect = usable_aspect(aspect);
+    let map = mirrored_view_optics(mirror, row.index(), lens, aspect)?.ray_map?;
+    Some(move |[x, y]: [f32; 2]| {
+        let [x, y] = map.scene_position([(x - 0.5) * aspect, y - 0.5], 0.0, None);
+        [x / aspect + 0.5, y + 0.5]
+    })
 }
 
 fn camera_lens_clear(mirror: &GpuMirrorHandle, row: u32) {
