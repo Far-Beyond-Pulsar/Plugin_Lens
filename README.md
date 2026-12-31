@@ -22,7 +22,7 @@ draw phases and api crates.
 | `helio-lens-api` | `api/` | The lens's public contract: the flare settings the lens pass resolves per view and the blendable overrides (focus distance, vignette strength, chromatic aberration amount) volumes may contribute, with their WGSL |
 | `lens_component` | `component/` | Camera lenses (pulsar.lens): the camera lens component, its rows, presets, scene rows and view overscan, and the plugin's Helio feature set (lens, flare) |
 | `lens_plugin` | `.` | Camera Lens (`pulsar.lens`): the plugin's root crate, the one place it registers everything it contributes (runtime registrations always, the editor's with `editor`) |
-| `lens-examples` | `examples/` | The lens plugin's standalone hosts on Helio: the lens showcase and the lens flare demo |
+| `lens-examples` | `examples/` | The lens plugin's standalone hosts on Helio: the lens showcase, the lens reference scene and the lens flare demo |
 | `helio-pass-flare` | `feature/flare/` | Helio render pass: image-based scene-linear lens response (ghosts, halo, glare, streaks) |
 | `helio-pass-lens` | `feature/lens/` | Helio render pass: physically based screen-space lens (thin-lens focus field and defocus) |
 | `helio-lens-optics` | `feature/optics/` | Pure-CPU real lens prescription tracer and lookup-table baker for the Helio lens pass |

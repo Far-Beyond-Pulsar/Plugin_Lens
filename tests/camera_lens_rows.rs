@@ -9,17 +9,19 @@ use lens_plugin as _;
 
 use std::sync::Arc;
 
+use engine_backend::scene::TransformValue;
 use engine_backend::scene::{SceneWorldExt, SpawnObject, attachments};
 use engine_backend::subsystems::render::ViewCamera;
 use helio_core::ENTITY_GENERATIONS_KEY;
-use helio_pass_lens::{LensElementRow, LensRow, element_kind};
+use helio_pass_lens::{LensBlend, LensElementRow, LensRow, element_kind};
 use helio_scene_join::{
     BufferHandle, BufferKey, SceneBufferProjection, SceneDerivation, SceneDerivationContext,
 };
 use lens_component::{
-    CameraLensComponent, LENS_ELEMENT_SLOTS, LensElementKind, LensElementProps, LensPreset,
-    LensProjectionModel, LensRegionShape, camera_lens_selected_row, camera_lens_view_fov,
-    camera_lens_view_fov_source, camera_lens_view_overscan,
+    CameraLensComponent, LENS_ELEMENT_SLOTS, LensElementKind, LensElementProps, LensFocusMode,
+    LensPreset, LensProjectionModel, LensRegionShape, camera_lens_selected_row,
+    camera_lens_view_fov, camera_lens_view_fov_source, camera_lens_view_overscan,
+    camera_lens_view_ray_map,
 };
 use pulsar_scenedb::{Entity, SceneDb};
 
@@ -128,6 +130,9 @@ fn editor_view() -> ViewCamera {
         view_id: 0,
         object: None,
         aspect: 1.5,
+        eye: glam::DVec3::ZERO,
+        forward: glam::Vec3::NEG_Z,
+        shares: Default::default(),
     }
 }
 
@@ -474,6 +479,116 @@ fn the_mirrored_field_of_view_follows_the_aspect_and_edits() {
     );
 }
 
+/// A lens that focuses on an object says how far ahead of the view it is, in
+/// every frame it is there, and nothing when it is gone or behind the view.
+#[test]
+fn a_lens_on_an_object_gives_the_pass_its_distance() {
+    use engine_backend::subsystems::render::helio_renderer::render_features::view_selections;
+    let Some((device, queue)) = device() else {
+        eprintln!("skipping: no GPU adapter available");
+        return;
+    };
+    let mut scene = SceneDb::new();
+    let mut lens = CameraLensComponent::default();
+    lens.focus_mode = LensFocusMode::Object;
+    lens.focus_target = "actor".into();
+    let lens = camera(&mut scene, lens);
+    engine_backend::scene::ensure_gpu_mirror(&mut scene, device, queue);
+    let actor_at = |scene: &mut SceneDb, position: [f64; 3]| {
+        scene
+            .world
+            .spawn_object(SpawnObject::new("actor").with_transform(TransformValue {
+                position,
+                ..TransformValue::default()
+            }))
+            .expect("spawn object")
+    };
+    // On a planet, a metre up from the ground and looking along +X.
+    let mut view = editor_view();
+    view.eye = glam::DVec3::new(6.0e6, 1.0, 0.0);
+    view.forward = glam::Vec3::X;
+    let distance = |scene: &SceneDb, view: &ViewCamera| {
+        let mut payloads = helio_core::ScenePayloads::default();
+        view_selections(&scene.world, view, &mut payloads);
+        let target = payloads.get(&helio_pass_lens::FOCUS_TARGET)?;
+        assert_eq!(target.view_id, view.view_id);
+        Some(target.distance_m)
+    };
+    assert_eq!(distance(&scene, &view), None, "there is no actor yet");
+    let actor = actor_at(&mut scene, [6.0e6 + 4.0, 1.0, 3.0]);
+    // The name is looked for again within half a second of frames.
+    let found = (0..60).find_map(|_| distance(&scene, &view));
+    assert_eq!(found, Some(4.0), "the distance along the view, not to it");
+    view.eye.x -= 2.5;
+    assert_eq!(distance(&scene, &view), Some(6.5), "it follows the camera");
+    view.forward = glam::Vec3::NEG_X;
+    assert_eq!(distance(&scene, &view), None, "behind the camera");
+    view.forward = glam::Vec3::X;
+    scene.world.despawn(actor);
+    assert_eq!(distance(&scene, &view), None, "the actor is gone");
+    actor_at(&mut scene, [6.0e6 + 10.0, 1.0, 0.0]);
+    let found = (0..60).find_map(|_| distance(&scene, &view));
+    assert_eq!(found, Some(12.5), "another actor of that name");
+    scene
+        .world
+        .get_mut::<CameraLensComponent>(lens)
+        .unwrap()
+        .focus_mode = LensFocusMode::Manual;
+    assert_eq!(distance(&scene, &view), None);
+}
+
+/// The map a click is taken through is the pass's own ray map for the view's
+/// lens, and there is none where nothing bends the picture.
+#[test]
+fn a_bending_lens_says_what_each_place_of_the_picture_shows() {
+    let Some((device, queue)) = device() else {
+        eprintln!("skipping: no GPU adapter available");
+        return;
+    };
+    let mut scene = SceneDb::new();
+    let lens = camera(&mut scene, fisheye_35mm());
+    assert!(
+        camera_lens_view_ray_map(&scene.world, 0, None, 1.5).is_none(),
+        "nothing draws a world with no GPU mirror"
+    );
+    engine_backend::scene::ensure_gpu_mirror(&mut scene, Arc::clone(&device), Arc::clone(&queue));
+    let map = camera_lens_view_ray_map(&scene.world, 0, None, 1.5).expect("a fisheye bends");
+    let near = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).hypot(a[1] - b[1]) < 1.0e-4;
+    assert!(near(map([0.5, 0.5]), [0.5, 0.5]));
+    // An equidistant fisheye: the angle grows with the distance on the sensor,
+    // and a straight picture has the angle's tangent. The sensor is 36 mm wide.
+    for x in [0.7, 1.0] {
+        let angle: f32 = (x - 0.5) * 36.0 / 35.0;
+        let expected = 0.5 + angle.tan() * 35.0 / 36.0;
+        let seen = map([x, 0.5]);
+        assert!(
+            near(seen, [expected, 0.5]),
+            "{x} shows {seen:?}, not {expected}"
+        );
+    }
+    // Through the engine's registration, as the frame reads it.
+    let view_map = || {
+        engine_backend::subsystems::render::helio_renderer::render_features::view_ray_map(
+            &scene.world,
+            &editor_view(),
+        )
+    };
+    assert!(near(
+        view_map().expect("registered")([0.1, 0.8]),
+        map([0.1, 0.8])
+    ));
+    // It follows the aspect, and an edit that takes the bending away.
+    let wide = camera_lens_view_ray_map(&scene.world, 0, None, 3.0).expect("still bends");
+    assert!(!near(wide([0.5, 1.0]), map([0.5, 1.0])));
+    scene
+        .world
+        .get_mut::<CameraLensComponent>(lens)
+        .unwrap()
+        .elements
+        .clear();
+    assert!(camera_lens_view_ray_map(&scene.world, 0, None, 1.5).is_none());
+}
+
 #[test]
 fn a_driving_lens_names_its_object_and_the_setting_it_overrides() {
     use engine_backend::subsystems::render::helio_renderer::render_features::{
@@ -514,4 +629,122 @@ fn a_focal_length_under_8_mm_is_warned_on_the_component() {
     // A preset's focal length is the one in effect.
     lens.preset = LensPreset::Portrait85mmF1_4;
     assert_eq!(check(&lens), None);
+}
+
+/// While a view blends between two cameras its lens stands between theirs:
+/// nothing jumps on the way, also not where the nearer camera changes, and
+/// both ends are the cameras' own.
+#[test]
+fn a_blend_between_cameras_moves_from_one_lens_to_the_other() {
+    use lens_component::{BlendingView, camera_lens_blend};
+    let Some((device, queue)) = device() else {
+        eprintln!("skipping: no GPU adapter available");
+        return;
+    };
+    let mut scene = SceneDb::new();
+    engine_backend::scene::ensure_gpu_mirror(&mut scene, device, queue);
+    let mut wide = CameraLensComponent::default();
+    (wide.focal_length_mm, wide.f_number, wide.focus_distance_m) = (24.0, 8.0, 10.0);
+    wide.view_id = 7;
+    let mut long = CameraLensComponent::default();
+    (long.focal_length_mm, long.f_number, long.focus_distance_m) = (85.0, 1.4, 1.0);
+    long.view_id = 7;
+    let (wide, long) = (camera(&mut scene, wide), camera(&mut scene, long));
+    let object = |lens| attachments::owner_of(&scene.world, lens).expect("attached");
+    let (from, to) = (object(wide), object(long));
+    let bare = scene
+        .world
+        .spawn_object(SpawnObject::new("bare camera"))
+        .expect("spawn object");
+
+    let world = &scene.world;
+    let at = |from, to, arrived: f32| {
+        let view = BlendingView {
+            view_id: 0,
+            nearest: Some(if arrived < 0.5 { from } else { to }),
+            aspect: 1.5,
+            eye: glam::DVec3::ZERO,
+            forward: glam::Vec3::NEG_Z,
+        };
+        let cameras = [(Some(from), 1.0 - arrived), (Some(to), arrived)];
+        camera_lens_blend(world, &view, cameras.into_iter())
+    };
+    const STEPS: usize = 100;
+    let near = |a: f32, b: f32| (a - b).abs() < 1.0e-3 * b.abs();
+    let mut last: Option<LensBlend> = None;
+    for step in 1..STEPS {
+        let arrived = step as f32 / STEPS as f32;
+        let (row, blend) = at(from, to, arrived).expect("two lenses blend");
+        assert_eq!(row, if arrived < 0.5 { wide } else { long }.index());
+        assert_eq!(blend.is_nearest, 1);
+        // The picture is blurred for the field of view the camera has.
+        let fov = fov_y_of(24.0, 1.5) * (1.0 - arrived) + fov_y_of(85.0, 1.5) * arrived;
+        assert!(near(fov_y_of(blend.focal_length_mm, 1.5), fov), "{arrived}");
+        if let Some(last) = last {
+            for (name, was, is, whole) in [
+                (
+                    "aperture",
+                    last.aperture,
+                    blend.aperture,
+                    1.0 / 1.4 - 1.0 / 8.0,
+                ),
+                ("focus", last.manual_dpt, blend.manual_dpt, 1.0 - 0.1),
+            ] {
+                let moved = (is - was) * STEPS as f32;
+                assert!((moved - whole).abs() < 0.01 * whole, "{name} at {arrived}");
+            }
+        }
+        last = Some(blend);
+    }
+    // One camera, or two looking through the same lens, are no blend.
+    assert!(at(from, from, 0.5).is_none());
+    assert!(at(bare, bare, 0.5).is_none());
+    // A camera with no lens closes the other's aperture, on that lens's row.
+    let (row, blend) = at(from, bare, 0.75).expect("one lens fades");
+    assert_eq!((row, blend.is_nearest), (wide.index(), 0));
+    assert!(near(blend.aperture, 0.25 / 8.0));
+    assert!(near(blend.focal_length_mm, 24.0));
+}
+
+/// A track that moves a lens's values reaches the pass and the camera in the
+/// same frame, on the same row: nothing is made anew, so nothing is dropped.
+#[test]
+fn animated_lens_values_reach_the_row_and_the_field_of_view_every_frame() {
+    let Some((device, queue)) = device() else {
+        eprintln!("skipping: no GPU adapter available");
+        return;
+    };
+    let mut scene = SceneDb::new();
+    let lens = camera(&mut scene, CameraLensComponent::default());
+    engine_backend::scene::ensure_gpu_mirror(&mut scene, Arc::clone(&device), Arc::clone(&queue));
+    let mut gpu = Gpu {
+        join: engine_backend::scene::environment_join(&device),
+        device,
+        queue,
+    };
+    for frame in 0..4 {
+        let (focal, stop, focus) = (
+            35.0 + 5.0 * frame as f32,
+            2.0 + 0.5 * frame as f32,
+            1.0 + 2.0 * frame as f32,
+        );
+        {
+            let mut value = scene
+                .world
+                .get_mut::<CameraLensComponent>(lens)
+                .expect("the lens is there");
+            (
+                value.focal_length_mm,
+                value.f_number,
+                value.focus_distance_m,
+            ) = (focal, stop, focus);
+        }
+        let fov = camera_lens_view_fov(&scene.world, 0, None, 1.5);
+        assert_fov(fov, fov_y_of(focal, 1.5));
+        let row = gpu.lens(&mut scene, lens);
+        assert_eq!(
+            (row.focal_length_mm, row.f_number, row.focus_distance_m),
+            (focal, stop, focus)
+        );
+    }
 }

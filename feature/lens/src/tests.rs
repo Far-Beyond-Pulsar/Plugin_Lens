@@ -52,14 +52,25 @@ fn f16_to_f32(half: u16) -> f32 {
 /// An image and the view distance (metres, `f32::INFINITY` for sky) of every
 /// pixel, row-major.
 struct Scene {
+    size: [u32; 2],
     color: Vec<[f32; 3]>,
     distance: Vec<f32>,
 }
 
 impl Scene {
     fn new(color: impl Fn(u32, u32) -> [f32; 3], distance: impl Fn(u32, u32) -> f32) -> Self {
-        let pixels = || (0..SIZE).flat_map(|y| (0..SIZE).map(move |x| (x, y)));
+        Self::sized([SIZE; 2], color, distance)
+    }
+
+    /// The width is a multiple of 32, which the readback asks for.
+    fn sized(
+        size: [u32; 2],
+        color: impl Fn(u32, u32) -> [f32; 3],
+        distance: impl Fn(u32, u32) -> f32,
+    ) -> Self {
+        let pixels = || (0..size[1]).flat_map(|y| (0..size[0]).map(move |x| (x, y)));
         Self {
+            size,
             color: pixels().map(|(x, y)| color(x, y)).collect(),
             distance: pixels().map(|(x, y)| distance(x, y)).collect(),
         }
@@ -91,13 +102,14 @@ struct Rig {
 
 /// One recorded frame's results.
 struct Frame {
+    width: u32,
     output: Vec<u16>,
     coc: Vec<[f32; 4]>,
 }
 
 impl Frame {
     fn pixel(&self, x: u32, y: u32) -> [f32; 3] {
-        let i = ((y * SIZE + x) * 4) as usize;
+        let i = ((y * self.width + x) * 4) as usize;
         [
             f16_to_f32(self.output[i]),
             f16_to_f32(self.output[i + 1]),
@@ -106,7 +118,7 @@ impl Frame {
     }
 
     fn coc(&self, x: u32, y: u32) -> [f32; 4] {
-        self.coc[(y * SIZE + x) as usize]
+        self.coc[(y * self.width + x) as usize]
     }
 }
 
@@ -164,7 +176,7 @@ impl Rig {
     }
 
     fn color_view(&self, scene: &Scene) -> wgpu::TextureView {
-        let mut texels = vec![0u16; (SIZE * SIZE * 4) as usize];
+        let mut texels = vec![0u16; scene.color.len() * 4];
         for (i, c) in scene.color.iter().enumerate() {
             for (k, v) in c.iter().enumerate() {
                 texels[i * 4 + k] = f32_to_f16(*v);
@@ -177,8 +189,8 @@ impl Rig {
                 &wgpu::TextureDescriptor {
                     label: Some("lens test colour"),
                     size: wgpu::Extent3d {
-                        width: SIZE,
-                        height: SIZE,
+                        width: scene.size[0],
+                        height: scene.size[1],
                         depth_or_array_layers: 1,
                     },
                     mip_level_count: 1,
@@ -205,8 +217,8 @@ impl Rig {
                 &wgpu::TextureDescriptor {
                     label: Some("lens test depth"),
                     size: wgpu::Extent3d {
-                        width: SIZE,
-                        height: SIZE,
+                        width: scene.size[0],
+                        height: scene.size[1],
                         depth_or_array_layers: 1,
                     },
                     mip_level_count: 1,
@@ -335,7 +347,11 @@ impl Rig {
                 ]
             })
             .collect();
-        Frame { output, coc }
+        Frame {
+            width: scene.size[0],
+            output,
+            coc,
+        }
     }
 
     fn resolved(&self) -> ResolvedLens {
@@ -352,8 +368,32 @@ impl Rig {
         self.queue.write_buffer(
             &self.pass.frame,
             0,
-            bytes(&self.pass.limits.frame(seconds, None)),
+            bytes(&self.pass.limits.frame(seconds, None, None, None)),
         );
+    }
+}
+
+impl Rig {
+    /// The next frame stands between cameras and focuses as `blend` says.
+    fn set_blend(&self, seconds: f32, blend: LensBlend) {
+        self.queue.write_buffer(
+            &self.pass.frame,
+            0,
+            bytes(&self.pass.limits.frame(seconds, None, None, Some(blend))),
+        );
+    }
+
+    /// The frame's time and what the host says the lens focuses on.
+    fn set_focus_target(&self, seconds: f32, distance_m: Option<f32>) {
+        self.queue.write_buffer(
+            &self.pass.frame,
+            0,
+            bytes(&self.pass.limits.frame(seconds, None, distance_m, None)),
+        );
+    }
+
+    fn focus(&self) -> f32 {
+        self.resolved().focus_distance_m
     }
 }
 
@@ -512,7 +552,7 @@ fn resolve_takes_the_selected_cameras_row_first() {
         rig.queue.write_buffer(
             &rig.pass.frame,
             0,
-            bytes(&rig.pass.limits.frame(0.0, selected)),
+            bytes(&rig.pass.limits.frame(0.0, selected, None, None)),
         );
         rig.record(&scene, Some(&[of_view, on_camera, disabled]), None);
         rig.resolved().f_number
@@ -1173,50 +1213,6 @@ fn tilt_and_field_curvature_shape_the_focus_field() {
     let curved = rig.record(&scene, Some(&[lens]), None);
     assert!(curved.coc(64, 64)[0].abs() < 0.2);
     assert!(curved.coc(0, 0)[0].abs() > 5.0, "{}", curved.coc(0, 0)[0]);
-}
-
-#[test]
-fn autofocus_tracks_the_depth_at_its_point_and_eases() {
-    let mut rig = Rig::new();
-    let mut lens = lens();
-    lens.focus_mode = FOCUS_AUTO_POINT;
-    lens.af_u = 0.25;
-    lens.af_v = 0.5;
-    // A wall at 5 m on the left, 2 m on the right: the point reads the left.
-    let scene = Scene::new(Scene::checker, |x, _| if x < SIZE / 2 { 5.0 } else { 2.0 });
-    rig.record(&scene, Some(&[lens]), None);
-    let focus = rig.resolved().focus_distance_m;
-    assert!((focus - 5.0).abs() < 0.05, "autofocus read {focus}");
-
-    // Moving the point reads the other wall; with an ease rate it takes
-    // time (in dioptres), and holds with no time passing.
-    lens.af_u = 0.75;
-    lens.af_speed = 10.0;
-    rig.set_delta_time(0.0);
-    rig.record(&scene, Some(&[lens]), None);
-    assert!(
-        (rig.resolved().focus_distance_m - 5.0).abs() < 0.05,
-        "moved without time"
-    );
-    rig.set_delta_time(1.0 / 60.0);
-    rig.record(&scene, Some(&[lens]), None);
-    let eased = rig.resolved().focus_distance_m;
-    // alpha = 1 - exp(-10 / 60), from 0.2 dpt toward 0.5 dpt.
-    let alpha = 1.0 - (-10.0f32 / 60.0).exp();
-    let expected = 1.0 / (0.2 + 0.3 * alpha);
-    assert!(
-        (eased - expected).abs() < 0.02,
-        "eased to {eased}, expected {expected}"
-    );
-    // Without an ease rate the next read is immediate.
-    lens.af_speed = 0.0;
-    rig.record(&scene, Some(&[lens]), None);
-    assert!((rig.resolved().focus_distance_m - 2.0).abs() < 0.02);
-
-    // A point on the sky holds the last focus instead of racing to infinity.
-    let sky = Scene::new(Scene::checker, |_, _| f32::INFINITY);
-    rig.record(&sky, Some(&[lens]), None);
-    assert!((rig.resolved().focus_distance_m - 2.0).abs() < 0.02);
 }
 
 #[test]
@@ -1899,7 +1895,9 @@ fn pupil_element_builders_fill_the_documented_slots() {
 }
 
 mod aberration;
+mod blend;
 mod bundled;
+mod focus;
 mod optics;
 mod overscan;
 mod prescription;

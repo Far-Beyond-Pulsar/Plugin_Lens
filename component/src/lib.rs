@@ -11,7 +11,8 @@
 //!   plugin's join publishes as `camera_lenses`, and the element rows) and
 //!   how a lensed view's camera renders: the field of view of its focal
 //!   length on its sensor ([`camera_lens_view_fov`]) and how much wider than
-//!   its frame ([`camera_lens_view_overscan`]).
+//!   its frame ([`camera_lens_view_overscan`]). A click needs to know what the
+//!   lens shows under it ([`camera_lens_view_ray_map`]).
 //!
 //! This crate registers nothing itself but its type's SceneDB attachments
 //! (GPU mirror and clear, script methods, inspector hints): the plugin's

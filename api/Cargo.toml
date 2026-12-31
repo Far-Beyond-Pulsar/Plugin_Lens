@@ -18,4 +18,7 @@ bytemuck = { workspace = true, features = ["derive"] }
 helio-core = { workspace = true, optional = true }
 
 [dev-dependencies]
-naga = { version = "31", features = ["wgsl-in"] }
+naga = { workspace = true, features = ["wgsl-in"] }
+
+[lints]
+workspace = true

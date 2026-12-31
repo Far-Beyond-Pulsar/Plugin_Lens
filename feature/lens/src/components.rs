@@ -29,6 +29,10 @@ pub const FOCUS_MANUAL: u32 = 0;
 /// `focus_mode`: the lens refocuses on the depth around `af_point`, easing
 /// at `af_speed` per second.
 pub const FOCUS_AUTO_POINT: u32 = 1;
+/// `focus_mode`: the lens refocuses on the distance the host gives for the
+/// frame ([`crate::FOCUS_TARGET`]), easing as autofocus does. Without one it
+/// keeps the focus it has.
+pub const FOCUS_ON_TARGET: u32 = 2;
 
 /// Element kinds (`LensElementRow::kind`).
 pub mod element_kind {
@@ -661,7 +665,7 @@ pub use helio_lens_api::GpuLensFlare;
 pub struct LensRow {
     pub view_id: u32,
     pub enabled: u32,
-    /// [`FOCUS_MANUAL`] or [`FOCUS_AUTO_POINT`].
+    /// [`FOCUS_MANUAL`], [`FOCUS_AUTO_POINT`] or [`FOCUS_ON_TARGET`].
     pub focus_mode: u32,
     /// 0 economical, 1 high (more gather taps), 2 ultra. Also the number of
     /// wavelength samples of lateral chromatic aberration: 3, 7, 16.
