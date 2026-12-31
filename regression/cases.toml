@@ -1,0 +1,112 @@
+# The lens plugin's render regression case: Pulsar-Native's `tools/render_regress`
+# (`just render-regress`) runs it as its own GPU run and compares its pictures with
+# the stored ones in `refs/<case>/`; `render_regress bless <case>` refreshes them.
+#
+# Not in the gate (`gate = false`) until its reference pictures are approved and stored.
+
+[[case]]
+name = "lens_reference"
+gate = false
+guards = """
+A photographic scene with a step wedge, line targets at three distances, small lamps
+and a grid, through ten lens and exposure settings. Catches an exposure stop that is
+not one, an aperture that changes the brightness, a focus that lands at the wrong
+distance and a blur, distortion or vignette that changes."""
+exe = "lens_reference"
+package = "lens-examples"
+timeout_s = 600
+args = ["--output-dir", "{out}"]
+
+[[case.metric]]
+type = "image"
+id = "reference"
+frames = "reference.png"
+
+[[case.metric]]
+type = "image"
+id = "exposure_minus_1"
+frames = "exposure-minus-1.png"
+
+[[case.metric]]
+type = "image"
+id = "exposure_plus_1"
+frames = "exposure-plus-1.png"
+
+[[case.metric]]
+type = "image"
+id = "aperture_f1_4"
+frames = "aperture-f1.4.png"
+
+[[case.metric]]
+type = "image"
+id = "aperture_f16"
+frames = "aperture-f16.png"
+
+[[case.metric]]
+type = "image"
+id = "focus_near"
+frames = "focus-near.png"
+
+[[case.metric]]
+type = "image"
+id = "focus_far"
+frames = "focus-far.png"
+
+[[case.metric]]
+type = "image"
+id = "anamorphic"
+frames = "anamorphic.png"
+
+[[case.metric]]
+type = "image"
+id = "barrel"
+frames = "barrel.png"
+
+[[case.metric]]
+type = "image"
+id = "vignette"
+frames = "vignette.png"
+
+[[case.metric]]
+type = "log"
+id = "exposure_minus_1_wedge_error"
+prefix = "[stats] exposure-minus-1_wedge_error "
+max = { exposure_minus_1_wedge_error = 2.0 }
+
+[[case.metric]]
+type = "log"
+id = "exposure_plus_1_wedge_error"
+prefix = "[stats] exposure-plus-1_wedge_error "
+max = { exposure_plus_1_wedge_error = 2.0 }
+
+[[case.metric]]
+type = "log"
+id = "aperture_f1_4_wedge_error"
+prefix = "[stats] aperture-f1.4_wedge_error "
+max = { aperture_f1_4_wedge_error = 2.0 }
+
+[[case.metric]]
+type = "log"
+id = "aperture_f16_wedge_error"
+prefix = "[stats] aperture-f16_wedge_error "
+max = { aperture_f16_wedge_error = 2.0 }
+
+[[case.metric]]
+type = "log"
+id = "focus_near_lines_near"
+prefix = "[stats] focus-near_lines_near "
+
+[[case.metric]]
+type = "log"
+id = "focus_near_lines_far"
+prefix = "[stats] focus-near_lines_far "
+
+[[case.metric]]
+type = "log"
+id = "focus_far_lines_far"
+prefix = "[stats] focus-far_lines_far "
+
+[[case.metric]]
+type = "log"
+id = "focus_far_lines_near"
+prefix = "[stats] focus-far_lines_near "
