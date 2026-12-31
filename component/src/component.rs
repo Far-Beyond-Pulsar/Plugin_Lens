@@ -41,6 +41,10 @@
 //! [`camera_lens_view_fov`] gives the host that vertical field of view for its
 //! frame camera, unless the lens opts out (`drive_field_of_view`).
 #[cfg(feature = "gpu")]
+mod blend;
+#[cfg(feature = "gpu")]
+pub use blend::*;
+#[cfg(feature = "gpu")]
 mod rows;
 #[cfg(feature = "gpu")]
 pub use rows::*;

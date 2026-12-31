@@ -130,6 +130,31 @@ struct Frame {
     _pad0: f32,
     _pad1: f32,
     _pad2: f32,
+    blend: Blend,
+}
+
+// `LensBlend`: the optics of a view between the lenses of several cameras.
+struct Blend {
+    is_active: u32,
+    is_nearest: u32,
+    autofocus_row: u32,
+    focal_length_mm: f32,
+    sensor_width_mm: f32,
+    sensor_height_mm: f32,
+    aperture: f32,
+    transmission: f32,
+    max_coc_px: f32,
+    field_curvature: f32,
+    tilt_x: f32,
+    tilt_y: f32,
+    manual_share: f32,
+    target_share: f32,
+    autofocus_share: f32,
+    manual_dpt: f32,
+    target_dpt: f32,
+    focus_lag_s: f32,
+    _pad0: f32,
+    _pad1: f32,
 }
 
 @group(0) @binding(0) var<storage, read> lenses: array<LensRow>;
@@ -201,6 +226,8 @@ const MAX_DISTANCE: f32 = 1.0e6;
 const DEFAULT_MOUNT_M: f32 = 0.08;
 const DEFAULT_AF_RADIUS: f32 = 0.02;
 const DEFAULT_MAX_COC_PX: f32 = 32.0;
+// The f-number of a blend that all but reached a camera with no lens.
+const MAX_BLENDED_F: f32 = 1.0e4;
 const NO_ROW: u32 = 0xffffffffu;
 const MAX_ELEMENTS: u32 = 32u;
 const TILE: u32 = 16u;
@@ -469,8 +496,21 @@ fn cs_resolve(@builtin(local_invocation_index) lid: u32) {
     let own = frame.selected - 1u;
     if frame.selected != 0u && own < rows && lenses[own].enabled != 0u { index = own; }
     let found = index != NO_ROW;
-    let row = lenses[select(0u, index, found)];
-    let autofocus = found && row.focus_mode == FOCUS_AUTO_POINT;
+    var row = lenses[select(0u, index, found)];
+    let blends = found && frame.blend.is_active != 0u;
+    if blends && frame.blend.is_nearest == 0u {
+        // The nearest camera has no lens: only the blur of the others is left.
+        row.element_count = 0u;
+        row.overscan = 1.0;
+        row.flare.enabled = 0u;
+    }
+    // Whose point the autofocus reads.
+    let reader = lenses[select(select(0u, index, found), min(frame.blend.autofocus_row, rows - 1u), blends)];
+    let autofocus = select(
+        found && row.focus_mode == FOCUS_AUTO_POINT,
+        frame.blend.autofocus_share > 0.0,
+        blends,
+    );
 
     // Autofocus: a grid of depth taps around the point, averaged in
     // dioptres so near geometry dominates the way a rangefinder reads it.
@@ -478,10 +518,10 @@ fn cs_resolve(@builtin(local_invocation_index) lid: u32) {
     var hit = 0.0;
     if autofocus {
         let dsize = textureDimensions(scene_depth);
-        let radius = select(DEFAULT_AF_RADIUS, row.af_radius, row.af_radius > 0.0);
+        let radius = select(DEFAULT_AF_RADIUS, reader.af_radius, reader.af_radius > 0.0);
         let offset = (vec2<f32>(f32(lid % 8u), f32(lid / 8u)) / 7.0 - 0.5) * 2.0 * radius;
         // The point is in the frame; the depth buffer holds the overscanned image.
-        let frame_point = clamp(vec2(row.af_u, row.af_v) + offset, vec2(0.0), vec2(1.0));
+        let frame_point = clamp(vec2(reader.af_u, reader.af_v) + offset, vec2(0.0), vec2(1.0));
         let uv = (frame_point - 0.5) / row_overscan(row) + 0.5;
         let px = min(vec2<u32>(uv * vec2<f32>(dsize)), dsize - 1u);
         let d = textureLoad(scene_depth, vec2<i32>(px), 0).r;
@@ -611,6 +651,21 @@ fn resolve_lens(row: LensRow, found: bool, autofocus: bool, size: vec2<u32>) {
         out.f_number = clamp(out.f_number, max(bank_f(full_frame_lens + H_F_MIN), 0.7), 32.0);
         out.t_stop = max(out.t_stop, out.f_number);
     }
+    let blend = frame.blend;
+    let blends = found && blend.is_active != 0u;
+    if blends {
+        out.focal_length_mm = bounded(blend.focal_length_mm, 8.0, 600.0, out.focal_length_mm);
+        out.sensor_width_mm = bounded(blend.sensor_width_mm, 4.0, 70.0, out.sensor_width_mm);
+        out.sensor_height_mm = bounded(blend.sensor_height_mm, 3.0, 50.0, out.sensor_height_mm);
+        // Past f/32 the blur goes on to nothing, as a camera with no lens has.
+        out.f_number = 1.0 / clamp(blend.aperture, 1.0 / MAX_BLENDED_F, 1.0 / 0.7);
+        out.t_stop = 1.0 / clamp(blend.transmission, 1.0 / MAX_BLENDED_F, 1.0 / 0.7);
+        out.max_coc_px = min(clamp(blend.max_coc_px, 1.0, 128.0), frame.max_coc_px);
+        out.field_curvature = bounded(blend.field_curvature, -64.0, 64.0, 0.0);
+        let tilt = vec2(bounded(blend.tilt_x, -1.4, 1.4, 0.0), bounded(blend.tilt_y, -1.4, 1.4, 0.0));
+        out.tilt_angle = min(length(tilt), 1.4);
+        out.tilt_axis = select(0.0, atan2(tilt.y, tilt.x), out.tilt_angle > 0.0);
+    }
 
     // Focus in dioptres: manual follows the row; autofocus eases toward the
     // measured depth, or toward the frame's target, and holds where the point
@@ -636,9 +691,30 @@ fn resolve_lens(row: LensRow, found: bool, autofocus: bool, size: vec2<u32>) {
             target_dpt = state.focus_dpt;
         }
     }
+    var follows = autofocus || on_target;
+    var speed = row.af_speed;
+    if blends {
+        // The lenses that know where to focus, by their share.
+        let measured_share = select(0.0, blend.autofocus_share, count > 0.0);
+        let share = blend.manual_share + blend.target_share + measured_share;
+        var by_hand = blend.manual_dpt;
+        if blend.manual_share > 0.0 {
+            let manual_m = lens_override_apply(
+                overrides_in.focus_distance, blend.manual_share / max(blend.manual_dpt, 1.0e-6));
+            by_hand = blend.manual_share / max(bounded(manual_m, 0.0, MAX_DISTANCE, MAX_DISTANCE), focal_m * 1.001);
+        }
+        if share > 0.0 {
+            let measured = measured_share * sum / max(count, 1.0);
+            target_dpt = (by_hand + blend.target_dpt + measured) / share;
+        } else {
+            target_dpt = select(0.0, state.focus_dpt, has_history);
+        }
+        follows = blend.focus_lag_s > 0.0;
+        speed = 1.0 / max(blend.focus_lag_s, 1.0e-6);
+    }
     var dpt = target_dpt;
-    if (autofocus || on_target) && has_history && row.af_speed > 0.0 {
-        dpt = mix(state.focus_dpt, target_dpt, 1.0 - exp(-max(frame.dt, 0.0) * row.af_speed));
+    if follows && has_history && speed > 0.0 {
+        dpt = mix(state.focus_dpt, target_dpt, 1.0 - exp(-max(frame.dt, 0.0) * speed));
     }
     state.focus_dpt = dpt;
     state.valid = select(0u, 1u, found);
