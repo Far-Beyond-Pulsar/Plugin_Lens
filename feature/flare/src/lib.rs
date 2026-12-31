@@ -482,7 +482,7 @@ impl LensFlarePass {
                 immediate_size: 0,
             });
             helio_core::shader::create_compute_pipeline_deferred(
-                &device,
+                device,
                 wgpu::ComputePipelineDescriptor {
                     label: Some(entry),
                     layout: Some(&layout),
