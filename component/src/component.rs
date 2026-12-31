@@ -2,7 +2,7 @@
 //!
 //! `CameraLensComponent` is the reflected face of Helio's physically based
 //! lens (`helio_pass_lens`): optics (focal length, f-number, sensor, iris),
-//! focus (manual or autofocus), the Scheimpflug tilt and field curvature of
+//! focus (manual, autofocus or on an object), the Scheimpflug tilt and field curvature of
 //! the focal surface, and an ordered stack of optical elements (split
 //! diopters, a Lensbaby sweet spot) with the image region each acts on.
 //! Named presets ([`LENS_PRESETS`]) are data over the same fields.
@@ -100,6 +100,9 @@ lens_enum! {
         Manual,
         /// Refocuses on the depth around the autofocus point.
         AutoPoint,
+        /// Refocuses on an object, the focus target. While there is none the
+        /// lens keeps the focus it has.
+        Object,
     }
 }
 
@@ -1791,7 +1794,7 @@ pub const LENS_PRESETS: &[LensPresetData] = &[
 ];
 
 /// A camera's lens (authored).
-#[engine_class(category = "Rendering", clone, debug, serialize, deserialize)]
+#[engine_class(category = "Rendering", clone, debug, serialize, deserialize, version = 2)]
 #[category("Camera", category_color = "#3AA0FF")]
 #[category("Optics", category_color = "#E0B040")]
 #[category("Focus", category_color = "#50C878")]
@@ -1849,7 +1852,11 @@ pub struct CameraLensComponent {
     pub af_v: f32,
     #[property(min = 0.0, max = 0.5, step = 0.005, category = "Focus")]
     pub af_radius: f32,
-    /// Autofocus ease rate in 1/s (0: instant).
+    /// Object focus: what is kept in focus, by id or name.
+    #[added(in = 2)]
+    #[property(category = "Focus")]
+    pub focus_target: String,
+    /// Ease rate of a lens that refocuses, in 1/s (0: instant).
     #[property(min = 0.0, max = 60.0, step = 0.1, category = "Focus")]
     pub af_speed: f32,
     /// Scheimpflug tilt of the focal plane in degrees, about an axis in
@@ -1893,6 +1900,7 @@ impl Default for CameraLensComponent {
             af_u: 0.5,
             af_v: 0.5,
             af_radius: 0.0,
+            focus_target: String::new(),
             af_speed: 0.0,
             tilt_deg: 0.0,
             tilt_axis_deg: 0.0,

@@ -125,6 +125,11 @@ struct Frame {
     max_coc_px: f32,
     // The row of the lens on the view's camera plus one (0: none).
     selected: u32,
+    // What the lens focuses on, in dioptres (negative: nothing to focus on).
+    focus_target: f32,
+    _pad0: f32,
+    _pad1: f32,
+    _pad2: f32,
 }
 
 @group(0) @binding(0) var<storage, read> lenses: array<LensRow>;
@@ -208,6 +213,7 @@ const SHARP_COC: f32 = 1.0;
 const LAYER_TEXEL: f32 = 2.0;
 
 const FOCUS_AUTO_POINT: u32 = 1u;
+const FOCUS_ON_TARGET: u32 = 2u;
 
 const ELEMENT_DIOPTER: u32 = 1u;
 const ELEMENT_SWEET_SPOT: u32 = 2u;
@@ -607,7 +613,8 @@ fn resolve_lens(row: LensRow, found: bool, autofocus: bool, size: vec2<u32>) {
     }
 
     // Focus in dioptres: manual follows the row; autofocus eases toward the
-    // measured depth and holds where the point sees only sky.
+    // measured depth, or toward the frame's target, and holds where the point
+    // sees only sky or the target is gone.
     let focal_m = out.focal_length_mm * 1.0e-3;
     let manual_focus_m = lens_override_apply(overrides_in.focus_distance, row.focus_distance_m);
     var target_dpt = 1.0 / max(bounded(manual_focus_m, 0.0, MAX_DISTANCE, MAX_DISTANCE), focal_m * 1.001);
@@ -621,8 +628,16 @@ fn resolve_lens(row: LensRow, found: bool, autofocus: bool, size: vec2<u32>) {
             target_dpt = 0.0;
         }
     }
+    let on_target = found && row.focus_mode == FOCUS_ON_TARGET;
+    if on_target {
+        if frame.focus_target >= 0.0 {
+            target_dpt = frame.focus_target;
+        } else if has_history {
+            target_dpt = state.focus_dpt;
+        }
+    }
     var dpt = target_dpt;
-    if autofocus && has_history && row.af_speed > 0.0 {
+    if (autofocus || on_target) && has_history && row.af_speed > 0.0 {
         dpt = mix(state.focus_dpt, target_dpt, 1.0 - exp(-max(frame.dt, 0.0) * row.af_speed));
     }
     state.focus_dpt = dpt;
@@ -851,10 +866,17 @@ fn focus_field(uv: vec2<f32>, size: vec2<f32>) -> FocusSample {
     // Focal plane tilted about an axis through the focus point (Scheimpflug):
     // the ray through this pixel meets it at t = cos(a) s0 / (cos(a) + sin(a) (axis . d)).
     let direction = vec2(ndc.x / cameras[0].proj[0][0], ndc.y / cameras[0].proj[1][1]);
+    // An orthographic view's rays are parallel and `direction` is metres off the
+    // axis, so there t = s0 - tan(a) (axis . d).
     let ca = cos(resolved.tilt_angle);
     let sa = sin(resolved.tilt_angle);
-    let tilt = ca + sa * (cos(resolved.tilt_axis) * direction.x + sin(resolved.tilt_axis) * direction.y);
-    let plane_distance = select(MAX_DISTANCE, ca * resolved.focus_distance_m / tilt, tilt > 0.05 * ca);
+    let lean = sa * (cos(resolved.tilt_axis) * direction.x + sin(resolved.tilt_axis) * direction.y);
+    var plane_distance: f32;
+    if cameras[0].proj[3][3] == 1.0 {
+        plane_distance = max(resolved.focus_distance_m - lean / ca, resolved.focal_length_mm * 1.0e-3);
+    } else {
+        plane_distance = select(MAX_DISTANCE, ca * resolved.focus_distance_m / (ca + lean), ca + lean > 0.05 * ca);
+    }
     let corner = length(size) * 0.5;
     // Field positions are the frame's: an overscanned image shows more than it.
     let nominal = frame_uv(uv);

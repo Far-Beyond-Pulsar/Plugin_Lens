@@ -9,6 +9,7 @@ use lens_plugin as _;
 
 use std::sync::Arc;
 
+use engine_backend::scene::TransformValue;
 use engine_backend::scene::{SceneWorldExt, SpawnObject, attachments};
 use engine_backend::subsystems::render::ViewCamera;
 use helio_core::ENTITY_GENERATIONS_KEY;
@@ -17,9 +18,10 @@ use helio_scene_join::{
     BufferHandle, BufferKey, SceneBufferProjection, SceneDerivation, SceneDerivationContext,
 };
 use lens_component::{
-    CameraLensComponent, LENS_ELEMENT_SLOTS, LensElementKind, LensElementProps, LensPreset,
-    LensProjectionModel, LensRegionShape, camera_lens_selected_row, camera_lens_view_fov,
-    camera_lens_view_fov_source, camera_lens_view_overscan, camera_lens_view_ray_map,
+    CameraLensComponent, LENS_ELEMENT_SLOTS, LensElementKind, LensElementProps, LensFocusMode,
+    LensPreset, LensProjectionModel, LensRegionShape, camera_lens_selected_row,
+    camera_lens_view_fov, camera_lens_view_fov_source, camera_lens_view_overscan,
+    camera_lens_view_ray_map,
 };
 use pulsar_scenedb::{Entity, SceneDb};
 
@@ -128,6 +130,8 @@ fn editor_view() -> ViewCamera {
         view_id: 0,
         object: None,
         aspect: 1.5,
+        eye: glam::DVec3::ZERO,
+        forward: glam::Vec3::NEG_Z,
     }
 }
 
@@ -474,6 +478,64 @@ fn the_mirrored_field_of_view_follows_the_aspect_and_edits() {
     );
 }
 
+/// A lens that focuses on an object says how far ahead of the view it is, in
+/// every frame it is there, and nothing when it is gone or behind the view.
+#[test]
+fn a_lens_on_an_object_gives_the_pass_its_distance() {
+    use engine_backend::subsystems::render::helio_renderer::render_features::view_selections;
+    let Some((device, queue)) = device() else {
+        eprintln!("skipping: no GPU adapter available");
+        return;
+    };
+    let mut scene = SceneDb::new();
+    let mut lens = CameraLensComponent::default();
+    lens.focus_mode = LensFocusMode::Object;
+    lens.focus_target = "actor".into();
+    let lens = camera(&mut scene, lens);
+    engine_backend::scene::ensure_gpu_mirror(&mut scene, device, queue);
+    let actor_at = |scene: &mut SceneDb, position: [f64; 3]| {
+        scene
+            .world
+            .spawn_object(SpawnObject::new("actor").with_transform(TransformValue {
+                position,
+                ..TransformValue::default()
+            }))
+            .expect("spawn object")
+    };
+    // On a planet, a metre up from the ground and looking along +X.
+    let mut view = editor_view();
+    view.eye = glam::DVec3::new(6.0e6, 1.0, 0.0);
+    view.forward = glam::Vec3::X;
+    let distance = |scene: &SceneDb, view: &ViewCamera| {
+        let mut payloads = helio_core::ScenePayloads::default();
+        view_selections(&scene.world, view, &mut payloads);
+        let target = payloads.get(&helio_pass_lens::FOCUS_TARGET)?;
+        assert_eq!(target.view_id, view.view_id);
+        Some(target.distance_m)
+    };
+    assert_eq!(distance(&scene, &view), None, "there is no actor yet");
+    let actor = actor_at(&mut scene, [6.0e6 + 4.0, 1.0, 3.0]);
+    // The name is looked for again within half a second of frames.
+    let found = (0..60).find_map(|_| distance(&scene, &view));
+    assert_eq!(found, Some(4.0), "the distance along the view, not to it");
+    view.eye.x -= 2.5;
+    assert_eq!(distance(&scene, &view), Some(6.5), "it follows the camera");
+    view.forward = glam::Vec3::NEG_X;
+    assert_eq!(distance(&scene, &view), None, "behind the camera");
+    view.forward = glam::Vec3::X;
+    scene.world.despawn(actor);
+    assert_eq!(distance(&scene, &view), None, "the actor is gone");
+    actor_at(&mut scene, [6.0e6 + 10.0, 1.0, 0.0]);
+    let found = (0..60).find_map(|_| distance(&scene, &view));
+    assert_eq!(found, Some(12.5), "another actor of that name");
+    scene
+        .world
+        .get_mut::<CameraLensComponent>(lens)
+        .unwrap()
+        .focus_mode = LensFocusMode::Manual;
+    assert_eq!(distance(&scene, &view), None);
+}
+
 /// The map a click is taken through is the pass's own ray map for the view's
 /// lens, and there is none where nothing bends the picture.
 #[test]
@@ -495,7 +557,7 @@ fn a_bending_lens_says_what_each_place_of_the_picture_shows() {
     // An equidistant fisheye: the angle grows with the distance on the sensor,
     // and a straight picture has the angle's tangent. The sensor is 36 mm wide.
     for x in [0.7, 1.0] {
-        let angle = (x - 0.5) * 36.0 / 35.0;
+        let angle: f32 = (x - 0.5) * 36.0 / 35.0;
         let expected = 0.5 + angle.tan() * 35.0 / 36.0;
         let seen = map([x, 0.5]);
         assert!(

@@ -36,7 +36,8 @@ Focus is carried in dioptres so elements add:
 1/s' = 1/s + sum(D)
 ```
 
-- **Base focus** is `focus_distance_m`, or the autofocus position.
+- **Base focus** is `focus_distance_m`, the autofocus position, or the distance
+  of the focus target the host names (`FOCUS_TARGET`), measured along the view.
 - **Tilt** (Scheimpflug) tilts the focal plane by `tilt_angle` about an image
   plane axis at `tilt_axis`: the ray through a pixel meets it at
   `cos(a) s0 / (cos(a) + sin(a) (axis . d))`.
@@ -512,7 +513,7 @@ pass.
 | `enabled`, `view_id` | Row switch and view match |
 | `focal_length_mm`, `f_number`, `t_stop` | Optics; `t_stop` loses light against the f-number through a `T_STOP_LOSS` element |
 | `sensor_width_mm`, `sensor_height_mm` | Sensor; height 0 derives 3:2 |
-| `focus_mode`, `focus_distance_m` | 0 manual; 1 autofocus on `af_u`, `af_v` |
+| `focus_mode`, `focus_distance_m` | 0 manual; 1 autofocus on `af_u`, `af_v`; 2 on the host's focus target, holding the last focus while there is none |
 | `af_radius`, `af_speed` | Autofocus sample radius in uv (0: 0.02) and ease rate in 1/s (0: instant) |
 | `quality`, `max_coc_px` | 0 economical (24 taps, 3 wavelengths), 1 high (56, 7) or 2 ultra (56, 16); circle cap in pixels (0: 32) |
 | `element_first`, `element_count` | The element rows |

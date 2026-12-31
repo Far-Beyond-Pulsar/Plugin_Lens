@@ -68,7 +68,8 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
         },
     });
 
-    // The lens pass takes the lens on the view's camera before any other.
+    // The lens pass takes the lens on the view's camera before any other, and
+    // focuses on the object it names.
     p.add(ViewSelectionRegistration {
         origin: p.origin(),
         name: "lens.selection",
@@ -82,6 +83,22 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
                     std::sync::Arc::new(helio_pass_lens::SelectedRow {
                         view_id: view.view_id,
                         row,
+                    }),
+                );
+            }
+            let target = lens_component::camera_lens_focus_target(
+                world,
+                view.view_id,
+                view.object,
+                view.eye,
+                view.forward,
+            );
+            if let Some(distance_m) = target {
+                payloads.insert(
+                    &helio_pass_lens::FOCUS_TARGET,
+                    std::sync::Arc::new(helio_pass_lens::FocusTarget {
+                        view_id: view.view_id,
+                        distance_m,
                     }),
                 );
             }
