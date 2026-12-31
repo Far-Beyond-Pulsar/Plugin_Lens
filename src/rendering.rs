@@ -4,7 +4,7 @@
 use engine_backend::scene::helio_bridge::SceneRowsRegistration;
 use engine_backend::subsystems::render::{
     RenderFeatureRegistration, ViewFieldOfViewRegistration, ViewOverscanRegistration,
-    ViewSelectionRegistration,
+    ViewRayMapRegistration, ViewSelectionRegistration,
 };
 use lens_component::CameraLensComponent;
 use pulsar_settings::overrides::SettingRef;
@@ -50,6 +50,21 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
         name: "lens.overscan",
         overscan: |world, view| {
             lens_component::camera_lens_view_overscan(world, view.view_id, view.object, view.aspect)
+        },
+    });
+
+    // What is picked under a place of the picture is what the lens shows there.
+    p.add(ViewRayMapRegistration {
+        origin: p.origin(),
+        name: "lens.ray_map",
+        ray_map: |world, view| {
+            let map = lens_component::camera_lens_view_ray_map(
+                world,
+                view.view_id,
+                view.object,
+                view.aspect,
+            )?;
+            Some(std::sync::Arc::new(map))
         },
     });
 

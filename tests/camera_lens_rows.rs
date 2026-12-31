@@ -19,7 +19,7 @@ use helio_scene_join::{
 use lens_component::{
     CameraLensComponent, LENS_ELEMENT_SLOTS, LensElementKind, LensElementProps, LensPreset,
     LensProjectionModel, LensRegionShape, camera_lens_selected_row, camera_lens_view_fov,
-    camera_lens_view_fov_source, camera_lens_view_overscan,
+    camera_lens_view_fov_source, camera_lens_view_overscan, camera_lens_view_ray_map,
 };
 use pulsar_scenedb::{Entity, SceneDb};
 
@@ -472,6 +472,58 @@ fn the_mirrored_field_of_view_follows_the_aspect_and_edits() {
         camera_lens_view_fov(&scene.world, 0, None, 16.0 / 9.0),
         fov_y_of(50.0, 16.0 / 9.0),
     );
+}
+
+/// The map a click is taken through is the pass's own ray map for the view's
+/// lens, and there is none where nothing bends the picture.
+#[test]
+fn a_bending_lens_says_what_each_place_of_the_picture_shows() {
+    let Some((device, queue)) = device() else {
+        eprintln!("skipping: no GPU adapter available");
+        return;
+    };
+    let mut scene = SceneDb::new();
+    let lens = camera(&mut scene, fisheye_35mm());
+    assert!(
+        camera_lens_view_ray_map(&scene.world, 0, None, 1.5).is_none(),
+        "nothing draws a world with no GPU mirror"
+    );
+    engine_backend::scene::ensure_gpu_mirror(&mut scene, Arc::clone(&device), Arc::clone(&queue));
+    let map = camera_lens_view_ray_map(&scene.world, 0, None, 1.5).expect("a fisheye bends");
+    let near = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).hypot(a[1] - b[1]) < 1.0e-4;
+    assert!(near(map([0.5, 0.5]), [0.5, 0.5]));
+    // An equidistant fisheye: the angle grows with the distance on the sensor,
+    // and a straight picture has the angle's tangent. The sensor is 36 mm wide.
+    for x in [0.7, 1.0] {
+        let angle = (x - 0.5) * 36.0 / 35.0;
+        let expected = 0.5 + angle.tan() * 35.0 / 36.0;
+        let seen = map([x, 0.5]);
+        assert!(
+            near(seen, [expected, 0.5]),
+            "{x} shows {seen:?}, not {expected}"
+        );
+    }
+    // Through the engine's registration, as the frame reads it.
+    let view_map = || {
+        engine_backend::subsystems::render::helio_renderer::render_features::view_ray_map(
+            &scene.world,
+            &editor_view(),
+        )
+    };
+    assert!(near(
+        view_map().expect("registered")([0.1, 0.8]),
+        map([0.1, 0.8])
+    ));
+    // It follows the aspect, and an edit that takes the bending away.
+    let wide = camera_lens_view_ray_map(&scene.world, 0, None, 3.0).expect("still bends");
+    assert!(!near(wide([0.5, 1.0]), map([0.5, 1.0])));
+    scene
+        .world
+        .get_mut::<CameraLensComponent>(lens)
+        .unwrap()
+        .elements
+        .clear();
+    assert!(camera_lens_view_ray_map(&scene.world, 0, None, 1.5).is_none());
 }
 
 #[test]
