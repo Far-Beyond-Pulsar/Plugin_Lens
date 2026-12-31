@@ -368,18 +368,27 @@ impl Rig {
         self.queue.write_buffer(
             &self.pass.frame,
             0,
-            bytes(&self.pass.limits.frame(seconds, None, None)),
+            bytes(&self.pass.limits.frame(seconds, None, None, None)),
         );
     }
 }
 
 impl Rig {
+    /// The next frame stands between cameras and focuses as `blend` says.
+    fn set_blend(&self, seconds: f32, blend: LensBlend) {
+        self.queue.write_buffer(
+            &self.pass.frame,
+            0,
+            bytes(&self.pass.limits.frame(seconds, None, None, Some(blend))),
+        );
+    }
+
     /// The frame's time and what the host says the lens focuses on.
     fn set_focus_target(&self, seconds: f32, distance_m: Option<f32>) {
         self.queue.write_buffer(
             &self.pass.frame,
             0,
-            bytes(&self.pass.limits.frame(seconds, None, distance_m)),
+            bytes(&self.pass.limits.frame(seconds, None, distance_m, None)),
         );
     }
 
@@ -543,7 +552,7 @@ fn resolve_takes_the_selected_cameras_row_first() {
         rig.queue.write_buffer(
             &rig.pass.frame,
             0,
-            bytes(&rig.pass.limits.frame(0.0, selected, None)),
+            bytes(&rig.pass.limits.frame(0.0, selected, None, None)),
         );
         rig.record(&scene, Some(&[of_view, on_camera, disabled]), None);
         rig.resolved().f_number
@@ -1886,6 +1895,7 @@ fn pupil_element_builders_fill_the_documented_slots() {
 }
 
 mod aberration;
+mod blend;
 mod bundled;
 mod focus;
 mod optics;

@@ -585,13 +585,13 @@ struct ElementBlocks {
 
 /// What a lens asks of its view's camera, for one image aspect.
 #[derive(Clone, Debug)]
-struct ViewOptics {
+pub(super) struct ViewOptics {
     /// Image width over height these were derived for.
     aspect: f32,
     /// [`applied_overscan`]: what the camera widens by and the pass crops.
     overscan: f32,
     /// [`field_of_view_y`]: the vertical field of view, radians.
-    fov_y: f32,
+    pub(super) fov_y: f32,
     /// Where each place of the image looks; `None` for a lens that bends
     /// nothing and needs no overscan.
     ray_map: Option<Arc<RayMap>>,
@@ -671,7 +671,7 @@ fn camera_lens_dispatch(mirror: &GpuMirrorHandle, row: u32, data: *const (), is_
 const DEFAULT_ASPECT: f32 = 16.0 / 9.0;
 
 /// `aspect` when it is a usable width over height, else [`DEFAULT_ASPECT`].
-fn usable_aspect(aspect: f32) -> f32 {
+pub(super) fn usable_aspect(aspect: f32) -> f32 {
     if aspect.is_finite() && aspect > 0.0 {
         aspect
     } else {
@@ -729,7 +729,7 @@ fn object_lens(
 /// The lens of render view `view_id` looking through the camera on `object`,
 /// with its row: the object's own, else the lowest enabled row of the view.
 /// The pass picks the same one ([`camera_lens_selected_row`] tells it).
-fn view_lens(
+pub(super) fn view_lens(
     world: &pulsar_scenedb::World,
     view_id: u32,
     object: Option<pulsar_scenedb::Entity>,
@@ -816,7 +816,7 @@ pub fn camera_lens_focal_length_warning(lens: &CameraLensComponent) -> Option<St
 /// The view optics of `lens` at `row` for `aspect`, as its GPU row was last
 /// derived: the row is re-derived first when it was derived for another
 /// aspect.
-fn mirrored_view_optics(
+pub(super) fn mirrored_view_optics(
     mirror: &GpuMirrorHandle,
     row: u32,
     lens: &CameraLensComponent,

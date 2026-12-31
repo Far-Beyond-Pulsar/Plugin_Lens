@@ -23,6 +23,8 @@ use helio_core::{
 };
 use helio_frame_api::{color, gbuffer};
 
+mod blend;
+pub use blend::*;
 mod components;
 pub use components::*;
 mod gpu_types;
@@ -491,6 +493,7 @@ pub struct LensPorts {
     overrides: Opt<Buffer>,
     selected: Opt<Value<SelectedRow>>,
     focus_target: Opt<Value<FocusTarget>>,
+    blend: Opt<Value<ViewLensBlend>>,
     resolved: Port<Buffer>,
     flare_settings: Port<Buffer>,
 }
@@ -522,6 +525,7 @@ impl Ports for LensPorts {
             overrides: io.maybe("lens_overrides", helio_lens_api::LENS_OVERRIDES),
             selected: io.payload(SELECTED_LENS),
             focus_target: io.payload(FOCUS_TARGET),
+            blend: io.payload(LENS_BLEND),
             resolved: io.publish("resolved", RESOLVED),
             flare_settings: io.publish("flare_settings", helio_lens_api::FLARE_SETTINGS),
         }
@@ -823,7 +827,9 @@ impl LensPass {
                 use wgpu::util::DeviceExt as _;
                 device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                     label: Some("Lens frame"),
-                    contents: bytemuck::cast_slice(&LensLimits::default().frame(0.0, None, None)),
+                    contents: bytemuck::cast_slice(
+                        &LensLimits::default().frame(0.0, None, None, None),
+                    ),
                     usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
                 })
             },
@@ -1251,7 +1257,13 @@ impl RenderPass for LensPass {
             .try_value(self.io.focus_target)
             .filter(|target| target.view_id == view_id)
             .map(|target| target.distance_m);
-        let frame = self.limits.frame(ctx.delta_time.max(0.0), selected, target);
+        let blend = ctx
+            .try_value(self.io.blend)
+            .filter(|blend| blend.view_id == view_id)
+            .map(|blend| blend.blend);
+        let frame = self
+            .limits
+            .frame(ctx.delta_time.max(0.0), selected, target, blend);
         ctx.queue
             .write_buffer(&self.frame, 0, bytemuck::cast_slice(&frame));
         if let Some(bundled) = &mut self.bundled {

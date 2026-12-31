@@ -13,7 +13,7 @@ use engine_backend::scene::TransformValue;
 use engine_backend::scene::{SceneWorldExt, SpawnObject, attachments};
 use engine_backend::subsystems::render::ViewCamera;
 use helio_core::ENTITY_GENERATIONS_KEY;
-use helio_pass_lens::{LensElementRow, LensRow, element_kind};
+use helio_pass_lens::{LensBlend, LensElementRow, LensRow, element_kind};
 use helio_scene_join::{
     BufferHandle, BufferKey, SceneBufferProjection, SceneDerivation, SceneDerivationContext,
 };
@@ -132,6 +132,7 @@ fn editor_view() -> ViewCamera {
         aspect: 1.5,
         eye: glam::DVec3::ZERO,
         forward: glam::Vec3::NEG_Z,
+        shares: Default::default(),
     }
 }
 
@@ -628,4 +629,122 @@ fn a_focal_length_under_8_mm_is_warned_on_the_component() {
     // A preset's focal length is the one in effect.
     lens.preset = LensPreset::Portrait85mmF1_4;
     assert_eq!(check(&lens), None);
+}
+
+/// While a view blends between two cameras its lens stands between theirs:
+/// nothing jumps on the way, also not where the nearer camera changes, and
+/// both ends are the cameras' own.
+#[test]
+fn a_blend_between_cameras_moves_from_one_lens_to_the_other() {
+    use lens_component::{BlendingView, camera_lens_blend};
+    let Some((device, queue)) = device() else {
+        eprintln!("skipping: no GPU adapter available");
+        return;
+    };
+    let mut scene = SceneDb::new();
+    engine_backend::scene::ensure_gpu_mirror(&mut scene, device, queue);
+    let mut wide = CameraLensComponent::default();
+    (wide.focal_length_mm, wide.f_number, wide.focus_distance_m) = (24.0, 8.0, 10.0);
+    wide.view_id = 7;
+    let mut long = CameraLensComponent::default();
+    (long.focal_length_mm, long.f_number, long.focus_distance_m) = (85.0, 1.4, 1.0);
+    long.view_id = 7;
+    let (wide, long) = (camera(&mut scene, wide), camera(&mut scene, long));
+    let object = |lens| attachments::owner_of(&scene.world, lens).expect("attached");
+    let (from, to) = (object(wide), object(long));
+    let bare = scene
+        .world
+        .spawn_object(SpawnObject::new("bare camera"))
+        .expect("spawn object");
+
+    let world = &scene.world;
+    let at = |from, to, arrived: f32| {
+        let view = BlendingView {
+            view_id: 0,
+            nearest: Some(if arrived < 0.5 { from } else { to }),
+            aspect: 1.5,
+            eye: glam::DVec3::ZERO,
+            forward: glam::Vec3::NEG_Z,
+        };
+        let cameras = [(Some(from), 1.0 - arrived), (Some(to), arrived)];
+        camera_lens_blend(world, &view, cameras.into_iter())
+    };
+    const STEPS: usize = 100;
+    let near = |a: f32, b: f32| (a - b).abs() < 1.0e-3 * b.abs();
+    let mut last: Option<LensBlend> = None;
+    for step in 1..STEPS {
+        let arrived = step as f32 / STEPS as f32;
+        let (row, blend) = at(from, to, arrived).expect("two lenses blend");
+        assert_eq!(row, if arrived < 0.5 { wide } else { long }.index());
+        assert_eq!(blend.is_nearest, 1);
+        // The picture is blurred for the field of view the camera has.
+        let fov = fov_y_of(24.0, 1.5) * (1.0 - arrived) + fov_y_of(85.0, 1.5) * arrived;
+        assert!(near(fov_y_of(blend.focal_length_mm, 1.5), fov), "{arrived}");
+        if let Some(last) = last {
+            for (name, was, is, whole) in [
+                (
+                    "aperture",
+                    last.aperture,
+                    blend.aperture,
+                    1.0 / 1.4 - 1.0 / 8.0,
+                ),
+                ("focus", last.manual_dpt, blend.manual_dpt, 1.0 - 0.1),
+            ] {
+                let moved = (is - was) * STEPS as f32;
+                assert!((moved - whole).abs() < 0.01 * whole, "{name} at {arrived}");
+            }
+        }
+        last = Some(blend);
+    }
+    // One camera, or two looking through the same lens, are no blend.
+    assert!(at(from, from, 0.5).is_none());
+    assert!(at(bare, bare, 0.5).is_none());
+    // A camera with no lens closes the other's aperture, on that lens's row.
+    let (row, blend) = at(from, bare, 0.75).expect("one lens fades");
+    assert_eq!((row, blend.is_nearest), (wide.index(), 0));
+    assert!(near(blend.aperture, 0.25 / 8.0));
+    assert!(near(blend.focal_length_mm, 24.0));
+}
+
+/// A track that moves a lens's values reaches the pass and the camera in the
+/// same frame, on the same row: nothing is made anew, so nothing is dropped.
+#[test]
+fn animated_lens_values_reach_the_row_and_the_field_of_view_every_frame() {
+    let Some((device, queue)) = device() else {
+        eprintln!("skipping: no GPU adapter available");
+        return;
+    };
+    let mut scene = SceneDb::new();
+    let lens = camera(&mut scene, CameraLensComponent::default());
+    engine_backend::scene::ensure_gpu_mirror(&mut scene, Arc::clone(&device), Arc::clone(&queue));
+    let mut gpu = Gpu {
+        join: engine_backend::scene::environment_join(&device),
+        device,
+        queue,
+    };
+    for frame in 0..4 {
+        let (focal, stop, focus) = (
+            35.0 + 5.0 * frame as f32,
+            2.0 + 0.5 * frame as f32,
+            1.0 + 2.0 * frame as f32,
+        );
+        {
+            let mut value = scene
+                .world
+                .get_mut::<CameraLensComponent>(lens)
+                .expect("the lens is there");
+            (
+                value.focal_length_mm,
+                value.f_number,
+                value.focus_distance_m,
+            ) = (focal, stop, focus);
+        }
+        let fov = camera_lens_view_fov(&scene.world, 0, None, 1.5);
+        assert_fov(fov, fov_y_of(focal, 1.5));
+        let row = gpu.lens(&mut scene, lens);
+        assert_eq!(
+            (row.focal_length_mm, row.f_number, row.focus_distance_m),
+            (focal, stop, focus)
+        );
+    }
 }

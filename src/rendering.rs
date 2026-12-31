@@ -69,14 +69,36 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
     });
 
     // The lens pass takes the lens on the view's camera before any other, and
-    // focuses on the object it names.
+    // focuses on the object it names. A view that blends between cameras
+    // stands between their lenses.
     p.add(ViewSelectionRegistration {
         origin: p.origin(),
         name: "lens.selection",
         publish: |world, view, payloads| {
-            let row = view
-                .object
-                .and_then(|object| lens_component::camera_lens_selected_row(world, object));
+            let blend = lens_component::camera_lens_blend(
+                world,
+                &lens_component::BlendingView {
+                    view_id: view.view_id,
+                    nearest: view.object,
+                    aspect: view.aspect,
+                    eye: view.eye,
+                    forward: view.forward,
+                },
+                view.shares.iter().map(|share| (share.object, share.weight)),
+            );
+            if let Some((_, blend)) = blend {
+                payloads.insert(
+                    &helio_pass_lens::LENS_BLEND,
+                    std::sync::Arc::new(helio_pass_lens::ViewLensBlend {
+                        view_id: view.view_id,
+                        blend,
+                    }),
+                );
+            }
+            let row = blend.map(|(row, _)| row).or_else(|| {
+                view.object
+                    .and_then(|object| lens_component::camera_lens_selected_row(world, object))
+            });
             if let Some(row) = row {
                 payloads.insert(
                     &helio_pass_lens::SELECTED_LENS,
