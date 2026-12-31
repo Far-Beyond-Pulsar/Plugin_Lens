@@ -2,6 +2,7 @@
 //! the renderer's): ceilings over what the cameras' lenses ask for, for a
 //! machine that cannot afford them. What a lens is stays on its components.
 
+use crate::LensBlend;
 use helio_settings::{choice, number, pick, Group, Resolved};
 use helio_settings::{following, quality_preset};
 
@@ -45,6 +46,10 @@ pub struct LensLimits {
     pub max_coc_px: f32,
 }
 
+/// Where the `Blend` starts in the shader's `Frame`, and the floats of both.
+const BLEND_AT: usize = 8;
+const FRAME_FLOATS: usize = BLEND_AT + std::mem::size_of::<LensBlend>() / 4;
+
 impl Default for LensLimits {
     fn default() -> Self {
         Self {
@@ -65,16 +70,30 @@ impl LensLimits {
     }
 
     /// `Frame` of `lens.wgsl` for a frame of `dt` seconds.
-    /// The shader's `Frame`: the last word is the camera's own lens row plus
-    /// one (0: none).
-    pub(crate) fn frame(&self, dt: f32, selected: Option<u32>) -> [f32; 4] {
+    /// The shader's `Frame`: the camera's own lens row plus one (0: none), and
+    /// the distance to focus on in dioptres (negative: none), then its `Blend`.
+    pub(crate) fn frame(
+        &self,
+        dt: f32,
+        selected: Option<u32>,
+        focus_target_m: Option<f32>,
+        blend: Option<LensBlend>,
+    ) -> [f32; FRAME_FLOATS] {
         let selected = selected.map_or(0, |row| row.wrapping_add(1));
-        [
+        let focus_target = focus_target_m
+            .filter(|distance| *distance > 0.0)
+            .map_or(-1.0, |distance| 1.0 / distance);
+        let own = [
             dt,
             self.max_quality as f32,
             self.max_coc_px,
             f32::from_bits(selected),
-        ]
+            focus_target,
+        ];
+        let mut frame = [0.0; FRAME_FLOATS];
+        frame[..own.len()].copy_from_slice(&own);
+        frame[BLEND_AT..].copy_from_slice(bytemuck::cast_slice(&[blend.unwrap_or_default()]));
+        frame
     }
 }
 
@@ -90,8 +109,8 @@ mod tests {
             LensLimits::default()
         );
         assert_eq!(
-            LensLimits::default().frame(0.5, None),
-            [0.5, 2.0, 128.0, 0.0]
+            LensLimits::default().frame(0.5, None, None, None)[..BLEND_AT],
+            [0.5, 2.0, 128.0, 0.0, -1.0, 0.0, 0.0, 0.0]
         );
     }
 
@@ -103,8 +122,8 @@ mod tests {
         ] {
             let changed = LENS.resolve(|k| (k == key).then(|| value.clone()));
             assert_ne!(
-                LensLimits::from_settings(&changed).frame(0.0, None),
-                LensLimits::default().frame(0.0, None),
+                LensLimits::from_settings(&changed).frame(0.0, None, None, None),
+                LensLimits::default().frame(0.0, None, None, None),
                 "`{key}` reaches nothing"
             );
         }

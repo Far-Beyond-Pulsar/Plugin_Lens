@@ -23,6 +23,7 @@ gpu = [
     "helio-lens-api/gpu",
     "helio_component/gpu",
     "pulsar_scenedb/gpu",
+    "dep:glam",
     "pulsar_scene_model/gpu",
 ]
 # `#[derive(SceneStore)]` checks the deriving crate's own `gpu` feature.
@@ -45,6 +46,7 @@ helio-feature-api = { workspace = true, optional = true }
 helio-scene-join = { workspace = true, optional = true }
 helio-pass-lens = { workspace = true, optional = true }
 helio-pass-flare = { workspace = true, optional = true }
+glam = { workspace = true, optional = true }
 helio-lens-api = { path = "../api", default-features = false }
 
 [lints]
