@@ -27,7 +27,7 @@ helio-mats = { workspace = true, features = ["host-rows"] }
 # `#[derive(SceneStore)]` expands to reflection paths.
 pulsar_reflection = { workspace = true }
 bytemuck = { workspace = true }
-env_logger = "0.11"
+env_logger = { workspace = true }
 glam = { workspace = true }
 helio = { workspace = true }
 helio-components = { workspace = true }
@@ -45,8 +45,11 @@ helio-pass-sky = { workspace = true, features = ["host-rows"] }
 helio-presets = { workspace = true }
 image = { workspace = true, features = ["png", "jpeg"] }
 log = { workspace = true }
-pollster = "0.4"
+pollster = { workspace = true }
 pulsar_scenedb = { workspace = true }
 scenedb-inspector-agent = { workspace = true }
 wgpu = { workspace = true }
 winit = { workspace = true }
+
+[lints]
+workspace = true
