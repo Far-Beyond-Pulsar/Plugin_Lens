@@ -193,10 +193,13 @@ pub struct LensFlarePass {
     /// Last frame's filtered output (copied after the temporal pass).
     history: wgpu::Texture,
     history_view: wgpu::TextureView,
-    /// dt seconds and history validity, written in prepare().
+    /// dt seconds, history validity and what brings the history's pre-exposure
+    /// to the frame's, written in prepare().
     temporal_params: wgpu::Buffer,
     /// The camera-cut count of the last frame prepared.
     cut_count: u32,
+    /// The pre-exposure the history was stored with, in stops.
+    history_ev: i32,
     dirt: wgpu::TextureView,
     dirt_texture: wgpu::Texture,
     /// Procedural dirt pixels, uploaded by the first recorded frame (the
@@ -579,6 +582,7 @@ impl LensFlarePass {
             history: history.0,
             history_view: history.1,
             cut_count: 0,
+            history_ev: 0,
             temporal_params: buffer(
                 "Lens temporal params",
                 16,
@@ -1075,12 +1079,17 @@ impl RenderPass for LensFlarePass {
         // The response history of before a camera cut is another shot's.
         let cuts = ctx.camera_data.cut_count();
         let valid = std::mem::replace(&mut self.cut_count, cuts) == cuts;
+        let ev = ctx.camera_data.pre_exposure_ev();
         let params = [
             ctx.delta_time.max(0.0),
             f32::from(u8::from(valid)),
-            0.0,
+            ((ev - self.history_ev) as f32).exp2(),
             0.0,
         ];
+        // A frame that is not drawn stores no history.
+        if self.quiet_frames <= QUIET_FRAMES {
+            self.history_ev = ev;
+        }
         ctx.queue
             .write_buffer(&self.temporal_params, 0, bytemuck::cast_slice(&params));
         Ok(())
