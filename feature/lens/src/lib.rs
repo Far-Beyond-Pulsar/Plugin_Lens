@@ -1238,6 +1238,12 @@ impl RenderPass for LensPass {
     fn name(&self) -> &'static str {
         "Lens"
     }
+
+    /// The bundled lenses trace on a job; a lens that is on shows them only
+    /// once a later frame uploads them.
+    fn needs_frame(&self) -> bool {
+        !self.idle && self.bundled.as_ref().is_some_and(|b| b.bank.is_none())
+    }
     fn prepare(&mut self, ctx: &PrepareContext) -> HelioResult<()> {
         let rows = ctx.rows(self.io.lenses);
         self.liveness.update(ctx.device, ctx.queue, rows.as_ref());
