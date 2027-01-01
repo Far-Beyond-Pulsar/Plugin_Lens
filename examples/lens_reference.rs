@@ -39,7 +39,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 const SIZE: (u32, u32) = (1280, 720);
-/// Frames before a picture: the temporal history has settled.
+/// Frames before a picture, once everything in it is drawn: the temporal
+/// history has settled.
 const FRAMES: u32 = 32;
 /// The camera's vertical field of view, and its height over the floor.
 const FIELD: f32 = std::f32::consts::FRAC_PI_4;
@@ -343,9 +344,16 @@ impl Bench {
             100.0,
         );
         let view = self.target.create_view(&Default::default());
+        let (scene, queue) = (&self.scene, &self.queue);
+        let draw = |renderer: &mut Renderer| {
+            flush_scene_db(scene, queue);
+            renderer.render(&camera, &view)
+        };
+        // On a first run the material pipelines take seconds to compile, and
+        // nothing is drawn until they are there.
+        helio_capture::settle(&mut self.renderer, draw).expect("the renderer settles");
         for _ in 0..FRAMES {
-            flush_scene_db(&self.scene, &self.queue);
-            self.renderer.render(&camera, &view).expect("frame");
+            draw(&mut self.renderer).expect("frame");
         }
         Picture(self.read())
     }
