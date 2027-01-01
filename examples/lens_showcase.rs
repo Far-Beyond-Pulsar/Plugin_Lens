@@ -1281,7 +1281,7 @@ fn apply_case(scene_db: &mut pulsar_scenedb::SceneDb, name: &str) {
     slots.sort_by_key(|entity| entity.index());
     assert!(slots.len() >= 8, "lens showcase element slots missing");
     lens.element_first = slots[0].index();
-    for (slot, element) in slots.into_iter().zip(elements.into_iter()) {
+    for (slot, element) in slots.into_iter().zip(elements) {
         if lens.element_count > 0 && slot.index() < lens.element_first + lens.element_count {
             scene_db.world.insert(slot, element);
         }

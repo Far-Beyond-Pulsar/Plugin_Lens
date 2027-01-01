@@ -24,6 +24,7 @@ name = "lens_reference"
 path = "lens_reference.rs"
 
 [dependencies]
+helio-capture = { workspace = true }
 helio-light-host = { workspace = true }
 helio-light-api = { workspace = true }
 helio-mesh-host = { workspace = true }

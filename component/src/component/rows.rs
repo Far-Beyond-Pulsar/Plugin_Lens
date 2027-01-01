@@ -823,10 +823,10 @@ pub(super) fn mirrored_view_optics(
     aspect: f32,
 ) -> Option<ViewOptics> {
     let cached = |blocks: &mut ElementBlocks| blocks.optics.get(&row).cloned();
-    if let Some(optics) = with_blocks(mirror, cached) {
-        if optics.aspect == aspect {
-            return Some(optics);
-        }
+    if let Some(optics) = with_blocks(mirror, cached)
+        && optics.aspect == aspect
+    {
+        return Some(optics);
     }
     with_blocks(mirror, |blocks| {
         // The dispatch derives the rest again for this aspect.

@@ -1,12 +1,9 @@
 # The lens plugin's render regression case: Pulsar-Native's `tools/render_regress`
 # (`just render-regress`) runs it as its own GPU run and compares its pictures with
 # the stored ones in `refs/<case>/`; `render_regress bless <case>` refreshes them.
-#
-# Not in the gate (`gate = false`) until its reference pictures are approved and stored.
 
 [[case]]
 name = "lens_reference"
-gate = false
 guards = """
 A photographic scene with a step wedge, line targets at three distances, small lamps
 and a grid, through ten lens and exposure settings. Catches an exposure stop that is

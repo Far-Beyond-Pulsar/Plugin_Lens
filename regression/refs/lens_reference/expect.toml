@@ -1,0 +1,463 @@
+# The render regression suite's stored values for this case (`render_regress bless`).
+# tolerance = max(3 x noise, the value's resolution); noise = the largest
+# leave-one-out deviation over the bless runs; `report` values are this machine's only.
+case = "lens_reference"
+build = "Build: 13 82b753d59; plugins/vendor/lens 43d2950"
+runs = 3
+set_aside = ["reference: its tile_max to the nearest other run 0.9641, over 0.0039 (3 x the others' median)"]
+
+[[value]]
+name = "exposure_minus_1_wedge_error"
+check = "near"
+reference = 0.686
+noise = 0.00000000000000011102230246251565
+tolerance = 0.013720000000000001
+runs = [
+    0.686,
+    0.686,
+    0.686,
+]
+
+[[value]]
+name = "exposure_plus_1_wedge_error"
+check = "near"
+reference = 0.8370000000000001
+noise = 0.00000000000000011102230246251565
+tolerance = 0.01674
+runs = [
+    0.837,
+    0.837,
+    0.837,
+]
+
+[[value]]
+name = "aperture_f1_4_wedge_error"
+check = "near"
+reference = 0.018
+noise = 0.000000000000000003469446951953614
+tolerance = 0.00035999999999999997
+runs = [
+    0.018,
+    0.018,
+    0.018,
+]
+
+[[value]]
+name = "aperture_f16_wedge_error"
+check = "near"
+reference = 0.007
+noise = 0.0000000000000000008673617379884035
+tolerance = 0.00014000000000000001
+runs = [
+    0.007,
+    0.007,
+    0.007,
+]
+
+[[value]]
+name = "focus_near_lines_near"
+check = "near"
+reference = 20.927666666666667
+noise = 0.0010000000000012221
+tolerance = 0.41855333333333333
+runs = [
+    20.928,
+    20.928,
+    20.927,
+]
+
+[[value]]
+name = "focus_near_lines_far"
+check = "near"
+reference = 2.37
+noise = 0.0014999999999996128
+tolerance = 0.047400000000000005
+runs = [
+    2.369,
+    2.371,
+    2.37,
+]
+
+[[value]]
+name = "focus_far_lines_far"
+check = "near"
+reference = 15.67
+noise = 0.00300000000000189
+tolerance = 0.3134
+runs = [
+    15.668,
+    15.672,
+    15.67,
+]
+
+[[value]]
+name = "focus_far_lines_near"
+check = "near"
+reference = 2.3753333333333333
+noise = 0.0009999999999998899
+tolerance = 0.04750666666666667
+runs = [
+    2.375,
+    2.375,
+    2.376,
+]
+
+[[value]]
+name = "reference.mad"
+check = "below"
+reference = 0.00015599894712472088
+noise = 0.00021941698302894118
+tolerance = 0.000980392156862745
+runs = [
+    0.00012442937651131752,
+    0.00021941698302894118,
+    0.0001241504818339039,
+]
+
+[[value]]
+name = "reference.lum_ratio"
+check = "near"
+reference = 1.0
+noise = 0.00022376342393393145
+tolerance = 0.002
+runs = [
+    0.9998715672813947,
+    1.000223763423934,
+    0.999904693698755,
+]
+
+[[value]]
+name = "reference.tile_max"
+check = "below"
+reference = 0.0008082541042110985
+noise = 0.0011031734369074304
+tolerance = 0.00392156862745098
+runs = [
+    0.0007107591954991219,
+    0.0011031734369074304,
+    0.0006108296802267431,
+]
+
+[[value]]
+name = "exposure_minus_1.mad"
+check = "below"
+reference = 0.0000544091863780467
+noise = 0.00006950445178922077
+tolerance = 0.000980392156862745
+runs = [
+    0.000046604050590691246,
+    0.00006950445178922077,
+    0.000047119056754228074,
+]
+
+[[value]]
+name = "exposure_minus_1.lum_ratio"
+check = "near"
+reference = 1.0
+noise = 0.00005801654569848047
+tolerance = 0.002
+runs = [
+    0.9999674338154274,
+    1.0000580165456985,
+    0.9999745519264601,
+]
+
+[[value]]
+name = "exposure_minus_1.tile_max"
+check = "below"
+reference = 0.0003658490151994759
+noise = 0.00040800352871883666
+tolerance = 0.00392156862745098
+runs = [
+    0.0003685791501387334,
+    0.00040800352871883666,
+    0.0003209643667408576,
+]
+
+[[value]]
+name = "exposure_plus_1.mad"
+check = "below"
+reference = 0.00006007608190109892
+noise = 0.00006964335856200382
+tolerance = 0.000980392156862745
+runs = [
+    0.000054963305333836355,
+    0.00006964335856200382,
+    0.00005562158180745659,
+]
+
+[[value]]
+name = "exposure_plus_1.lum_ratio"
+check = "near"
+reference = 1.0
+noise = 0.00001619852666157051
+tolerance = 0.002
+runs = [
+    0.9999919238608913,
+    1.0000161985266616,
+    0.9999918780839114,
+]
+
+[[value]]
+name = "exposure_plus_1.tile_max"
+check = "below"
+reference = 0.0004362617684010829
+noise = 0.00046128046233206993
+tolerance = 0.00392156862745098
+runs = [
+    0.00046128046233206993,
+    0.00044661380040148874,
+    0.0004008910424696902,
+]
+
+[[value]]
+name = "aperture_f1_4.mad"
+check = "below"
+reference = 0.00004179264723472765
+noise = 0.00004341756291170113
+tolerance = 0.000980392156862745
+runs = [
+    0.000041662902459157224,
+    0.00004341756291170113,
+    0.0000402974763333246,
+]
+
+[[value]]
+name = "aperture_f1_4.lum_ratio"
+check = "near"
+reference = 1.0
+noise = 0.00001961257855231935
+tolerance = 0.002
+runs = [
+    1.0000112000769417,
+    0.9999803874214477,
+    1.0000084122230868,
+]
+
+[[value]]
+name = "aperture_f1_4.tile_max"
+check = "below"
+reference = 0.00029213259565747453
+noise = 0.0003082259790971876
+tolerance = 0.00392156862745098
+runs = [
+    0.0003082259790971876,
+    0.00028129003476351505,
+    0.0002868817731117209,
+]
+
+[[value]]
+name = "aperture_f16.mad"
+check = "below"
+reference = 0.00003942189621739116
+noise = 0.00003999142407405187
+tolerance = 0.000980392156862745
+runs = [
+    0.0000395582580111097,
+    0.00003999142407405187,
+    0.00003871600656701192,
+]
+
+[[value]]
+name = "aperture_f16.lum_ratio"
+check = "near"
+reference = 1.0
+noise = 0.00001371666046623421
+tolerance = 0.002
+runs = [
+    1.000011739304103,
+    0.9999862833395338,
+    1.0000019774792772,
+]
+
+[[value]]
+name = "aperture_f16.tile_max"
+check = "below"
+reference = 0.00028520939910473925
+noise = 0.00029406053363345574
+tolerance = 0.00392156862745098
+runs = [
+    0.00029406053363345574,
+    0.00028263390413485484,
+    0.0002789337595459072,
+]
+
+[[value]]
+name = "focus_near.mad"
+check = "below"
+reference = 0.00003254459623281884
+noise = 0.00003310477602537036
+tolerance = 0.000980392156862745
+runs = [
+    0.00003310477602537036,
+    0.00003272195730392863,
+    0.00003180705536915754,
+]
+
+[[value]]
+name = "focus_near.lum_ratio"
+check = "near"
+reference = 1.0
+noise = 0.000013772109347387484
+tolerance = 0.002
+runs = [
+    1.0000137721093474,
+    0.9999947522826668,
+    0.9999914756539549,
+]
+
+[[value]]
+name = "focus_near.tile_max"
+check = "below"
+reference = 0.0002273442191330509
+noise = 0.0002519524035354456
+tolerance = 0.00392156862745098
+runs = [
+    0.0002519524035354456,
+    0.00020953993468234933,
+    0.00022054031918135783,
+]
+
+[[value]]
+name = "focus_far.mad"
+check = "below"
+reference = 0.00003318452348150778
+noise = 0.00003352356811605941
+tolerance = 0.000980392156862745
+runs = [
+    0.00003352356811605941,
+    0.000033443246373078925,
+    0.00003258675595538501,
+]
+
+[[value]]
+name = "focus_far.lum_ratio"
+check = "near"
+reference = 1.0
+noise = 0.000007453423283454441
+tolerance = 0.002
+runs = [
+    1.0000074534232835,
+    0.999993748003786,
+    0.9999987984018213,
+]
+
+[[value]]
+name = "focus_far.tile_max"
+check = "below"
+reference = 0.0002684506729969547
+noise = 0.00027724923954034825
+tolerance = 0.00392156862745098
+runs = [
+    0.00027724923954034825,
+    0.00027233215708596015,
+    0.00025577062236455567,
+]
+
+[[value]]
+name = "anamorphic.mad"
+check = "below"
+reference = 0.00003245961294727933
+noise = 0.00003323517006787432
+tolerance = 0.000980392156862745
+runs = [
+    0.000032360694560877794,
+    0.00003323517006787432,
+    0.00003178297421308589,
+]
+
+[[value]]
+name = "anamorphic.lum_ratio"
+check = "near"
+reference = 1.0
+noise = 0.000008064991248390996
+tolerance = 0.002
+runs = [
+    0.9999935357843356,
+    1.0000080649912484,
+    0.9999983987885915,
+]
+
+[[value]]
+name = "anamorphic.tile_max"
+check = "below"
+reference = 0.00024663287978101946
+noise = 0.000303553310610975
+tolerance = 0.00392156862745098
+runs = [
+    0.00023510542814619842,
+    0.000303553310610975,
+    0.00020123990058588495,
+]
+
+[[value]]
+name = "barrel.mad"
+check = "below"
+reference = 0.000036029511743604574
+noise = 0.0000376831662099531
+tolerance = 0.000980392156862745
+runs = [
+    0.00003496456369585191,
+    0.0000376831662099531,
+    0.00003544080532500872,
+]
+
+[[value]]
+name = "barrel.lum_ratio"
+check = "near"
+reference = 1.0
+noise = 0.000014548092191812856
+tolerance = 0.002
+runs = [
+    0.9999935875109182,
+    0.9999918643080385,
+    1.0000145480921918,
+]
+
+[[value]]
+name = "barrel.tile_max"
+check = "below"
+reference = 0.00033349187449655606
+noise = 0.00036515662213787453
+tolerance = 0.00392156862745098
+runs = [
+    0.00030876742675900465,
+    0.00036515662213787453,
+    0.0003265515745927889,
+]
+
+[[value]]
+name = "vignette.mad"
+check = "below"
+reference = 0.000033476871731518496
+noise = 0.000034116199283205115
+tolerance = 0.000980392156862745
+runs = [
+    0.0000335554277127676,
+    0.000034116199283205115,
+    0.000032758988198582785,
+]
+
+[[value]]
+name = "vignette.lum_ratio"
+check = "near"
+reference = 1.0
+noise = 0.000009744648924225885
+tolerance = 0.002
+runs = [
+    0.9999937468610538,
+    0.9999965084102178,
+    1.0000097446489242,
+]
+
+[[value]]
+name = "vignette.tile_max"
+check = "below"
+reference = 0.0002633364638313651
+noise = 0.00028004405127527804
+tolerance = 0.00392156862745098
+runs = [
+    0.00028004405127527804,
+    0.0002680406517659623,
+    0.00024192468845285492,
+]
