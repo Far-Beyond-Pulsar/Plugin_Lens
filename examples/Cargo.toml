@@ -13,7 +13,7 @@ gpu = []
 # Let the `scenedb_inspector` client read an example's scene (`--features scenedb-inspector`).
 # Off by default: the agent turns on SceneDB's telemetry, which Cargo would then turn on for every
 # crate of a workspace build, and `scenedb_impl` does not compile that way.
-scenedb-inspector = ["dep:scenedb-inspector-agent"]
+scenedb-inspector = ["example_scene/scenedb-inspector"]
 
 [[bin]]
 name = "lens_showcase"
@@ -28,6 +28,7 @@ name = "lens_reference"
 path = "lens_reference.rs"
 
 [dependencies]
+example_scene = { workspace = true }
 helio-capture = { workspace = true }
 helio-light-host = { workspace = true }
 helio-light-api = { workspace = true }
@@ -54,7 +55,6 @@ image = { workspace = true, features = ["png", "jpeg"] }
 log = { workspace = true }
 pollster = { workspace = true }
 pulsar_scenedb = { workspace = true }
-scenedb-inspector-agent = { workspace = true, optional = true }
 wgpu = { workspace = true }
 winit = { workspace = true }
 
