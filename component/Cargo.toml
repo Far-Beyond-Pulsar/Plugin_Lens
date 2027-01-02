@@ -4,6 +4,10 @@ version = "0.1.0"
 edition = "2024"
 description = "Camera lenses (pulsar.lens): the camera lens component, its rows, presets, scene rows and view overscan, and the plugin's Helio feature set (lens, flare)"
 
+[package.metadata.cargo-shear]
+# Named only by what the macros expand to.
+ignored = ["pulsar_world_registry", "tracing"]
+
 # The plugin's root crate (`lens_plugin`) links it and submits its
 # component class, scene rows, view overscan and render features.
 [lib]
