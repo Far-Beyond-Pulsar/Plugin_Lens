@@ -1,3 +1,5 @@
+#![expect(clippy::disallowed_methods)]
+
 use helio_lens_optics::*;
 
 const TOL: f64 = 1e-9;
